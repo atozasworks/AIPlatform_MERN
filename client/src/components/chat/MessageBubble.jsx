@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import Markdown from './Markdown.jsx';
 import Citations from './Citations.jsx';
 import MessageAttachments from './MessageAttachments.jsx';
+import ReadAloudButton from './ReadAloudButton.jsx';
 import { useChat } from '../../store/chat.js';
 import { DEFAULT_ATTACHMENT_PROMPT, getMessageDisplay } from '../../lib/attachments.js';
 
@@ -241,6 +242,7 @@ export default function MessageBubble({ message }) {
                 {copied ? <CheckIcon /> : <CopyIcon />}
               </IconButton>
             )}
+            {hasText && !failed && <ReadAloudButton messageId={message.id} text={message.content} />}
             {!isTemp && (
               <IconButton
                 onClick={() => regenerateMessage(message.id)}

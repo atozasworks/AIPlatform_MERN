@@ -1,6 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { usePublicChat, PHASE } from '../../store/publicChat.js';
 import ModePicker from '../chat/ModePicker.jsx';
+import VoiceInputButton from '../chat/VoiceInputButton.jsx';
+import { useVoiceInput } from '../../hooks/useVoiceInput.js';
 
 export default function PublicComposer() {
   const [text, setText] = useState('');
@@ -13,10 +15,21 @@ export default function PublicComposer() {
   const defaultProfile = usePublicChat((s) => s.defaultProfile);
   const setProfile = usePublicChat((s) => s.setProfile);
   const textareaRef = useRef(null);
+  const voice = useVoiceInput({ getText: () => text, setText });
+
+  // Dictated words arrive without a keystroke, so the box is resized here too.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (text) el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [text]);
 
   const submit = async () => {
     const value = text.trim();
     if (!value || isStreaming) return;
+    // Words still on their way from the microphone must not refill the box.
+    voice.cancel();
     setText('');
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     await sendMessage(value);
@@ -49,6 +62,11 @@ export default function PublicComposer() {
           {generation.notice}
         </p>
       ) : null}
+      {voice.error ? (
+        <p className="mx-auto mb-2 max-w-3xl text-center text-xs text-red-600 dark:text-red-400" role="alert">
+          {voice.error}
+        </p>
+      ) : null}
       <div className="mx-auto flex max-w-3xl items-end gap-2 rounded-3xl border border-slate-200 bg-white p-2 pl-4 shadow-lg shadow-slate-200/50 transition focus-within:border-violet-400 dark:border-slate-700 dark:bg-slate-900 dark:shadow-black/20">
         <textarea
           ref={textareaRef}
@@ -56,7 +74,7 @@ export default function PublicComposer() {
           onChange={onInput}
           onKeyDown={onKeyDown}
           rows={1}
-          placeholder="Ask anything....."
+          placeholder={voice.listening ? 'Listening…' : 'Ask anything.....'}
           className="max-h-52 min-w-0 flex-1 resize-none self-center bg-transparent py-2 outline-none"
         />
         <ModePicker
@@ -65,6 +83,7 @@ export default function PublicComposer() {
           defaultId={defaultProfile}
           onChange={setProfile}
         />
+        <VoiceInputButton voice={voice} />
         {isStreaming ? (
           <button
             onClick={stopStreaming}

@@ -1,5 +1,6 @@
 import Markdown from '../chat/Markdown.jsx';
 import Citations from '../chat/Citations.jsx';
+import ReadAloudButton from '../chat/ReadAloudButton.jsx';
 
 /**
  * Simplified bubble for pre-login chat — no edit / branch controls (those
@@ -37,6 +38,11 @@ export default function PublicMessageBubble({ message }) {
           <p className="mt-2 text-xs text-red-500">{message.error}</p>
         ) : null}
         {message.citations?.length ? <Citations citations={message.citations} /> : null}
+        {message.content && message.status !== 'streaming' && message.status !== 'error' ? (
+          <div className="mt-1.5 flex items-center text-slate-400">
+            <ReadAloudButton messageId={message.id} text={message.content} />
+          </div>
+        ) : null}
       </div>
     </div>
   );

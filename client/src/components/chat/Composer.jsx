@@ -3,6 +3,8 @@ import { useChat } from '../../store/chat.js';
 import { api } from '../../lib/api.js';
 import QueueStatus from './QueueStatus.jsx';
 import ModePicker from './ModePicker.jsx';
+import VoiceInputButton from './VoiceInputButton.jsx';
+import { useVoiceInput } from '../../hooks/useVoiceInput.js';
 import {
   DEFAULT_ATTACHMENT_PROMPT,
   attachmentBlock,
@@ -44,6 +46,15 @@ export default function Composer() {
   const setProfile = useChat((s) => s.setProfile);
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
+  const voice = useVoiceInput({ getText: () => text, setText });
+
+  // Dictated words arrive without a keystroke, so the box is resized here too.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (text) el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [text]);
 
   const uploading = attachments.some((a) => a.status === 'uploading');
   const readyAttachments = attachments.filter((a) => a.status === 'ready');
@@ -87,6 +98,8 @@ export default function Composer() {
       content = `${prompt}\n\n${blocks.join('\n\n')}`;
     }
 
+    // Words still on their way from the microphone must not refill the box.
+    voice.cancel();
     setText('');
     attachments.forEach((a) => a.previewUrl && URL.revokeObjectURL(a.previewUrl));
     setAttachments([]);
@@ -190,7 +203,7 @@ export default function Composer() {
   return (
     <div className="px-4 pb-2 pt-2">
       <QueueStatus />
-      {(attachments.length > 0 || attachError) && (
+      {(attachments.length > 0 || attachError || voice.error) && (
         <div className="mx-auto mb-2 max-w-3xl space-y-1.5">
           {attachments.length > 0 && (
             <ul className="flex flex-wrap gap-2">
@@ -221,6 +234,9 @@ export default function Composer() {
           )}
           {attachError && (
             <p className="text-xs text-red-600 dark:text-red-400">{attachError}</p>
+          )}
+          {voice.error && (
+            <p className="text-xs text-red-600 dark:text-red-400" role="alert">{voice.error}</p>
           )}
         </div>
       )}
@@ -259,7 +275,7 @@ export default function Composer() {
           onChange={onInput}
           onKeyDown={onKeyDown}
           rows={1}
-          placeholder="Ask me anything, I'm here to help you with answers, ideas, and more."
+          placeholder={voice.listening ? 'Listening…' : "Ask me anything, I'm here to help you with answers, ideas, and more."}
           className="max-h-52 min-w-0 flex-1 resize-none self-center bg-transparent py-2 outline-none"
         />
         <ModePicker
@@ -268,11 +284,13 @@ export default function Composer() {
           defaultId={defaultProfile}
           onChange={setProfile}
         />
+        <VoiceInputButton voice={voice} />
         <button
           type="button"
           title="Emoji"
           aria-label="Emoji"
-          className="flex h-9 w-9 flex-none items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
+          // Hidden on phones: with the microphone added there is no room left to type.
+          className="hidden h-9 w-9 flex-none sm:flex items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
         >
           <svg
             className="h-5 w-5"

@@ -14,16 +14,20 @@ export default function Markdown({ children }) {
         remarkPlugins={[remarkGfm]}
         components={{
           a: ({ node, ...props }) => <a {...props} target="_blank" rel="noreferrer noopener" />,
-          code({ inline, className, children: code, ...props }) {
-            if (inline) {
-              return (
-                <code className={className} {...props}>
-                  {code}
-                </code>
-              );
-            }
-            const lang = /language-(\w+)/.exec(className || '')?.[1] || 'text';
-            return <CodeBlock lang={lang}>{String(code).replace(/\n$/, '')}</CodeBlock>;
+          // react-markdown 9 no longer tells `code` whether it is inline. What
+          // marks a code block is the <pre> around it, so the block (label +
+          // copy button) is built from `pre`, and a `code` that reaches the
+          // override below is always a word or two inside a sentence.
+          pre({ node, children }) {
+            const { lang, text } = readCodeBlock(node, children);
+            return <CodeBlock lang={lang}>{text}</CodeBlock>;
+          },
+          code({ node, className, children: code, ...props }) {
+            return (
+              <code className={className} {...props}>
+                {code}
+              </code>
+            );
           },
         }}
       >
@@ -31,6 +35,25 @@ export default function Markdown({ children }) {
       </ReactMarkdown>
     </div>
   );
+}
+
+/** All text inside a syntax-tree node, in order. */
+function textOf(node) {
+  if (!node) return '';
+  if (node.type === 'text') return node.value || '';
+  return (node.children || []).map(textOf).join('');
+}
+
+/**
+ * Language and source of a fenced code block, read from the `<pre>` node of the
+ * parsed Markdown. Falls back to the rendered children if the node is missing.
+ */
+function readCodeBlock(node, children) {
+  const codeNode = node?.children?.find((c) => c.type === 'element' && c.tagName === 'code');
+  const classes = [].concat(codeNode?.properties?.className || []).join(' ');
+  const lang = /language-(\w+)/.exec(classes)?.[1] || 'text';
+  const raw = node ? textOf(codeNode || node) : String(children ?? '');
+  return { lang, text: raw.replace(/\n$/, '') };
 }
 
 function CodeBlock({ lang, children }) {
@@ -48,7 +71,7 @@ function CodeBlock({ lang, children }) {
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <pre className="!mt-0 !rounded-t-none">
+      <pre className="!my-0 !rounded-t-none">
         <code>{children}</code>
       </pre>
     </div>
