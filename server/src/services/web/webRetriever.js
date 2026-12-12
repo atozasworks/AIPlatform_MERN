@@ -126,26 +126,74 @@ export async function retrieveFromWeb({ question, signal, force = false } = {}) 
  * list is already that short. These are network-bound waits, so running them in
  * parallel is the difference between a 3-second and a 12-second retrieval phase.
  * `allSettled` means one dead origin cannot sink the batch.
+ *
+ * The abort signal carries the retrieval budget. Aborting it cancels the HTTP
+ * requests, but not the steps around them: the DNS lookup in the egress guard
+ * and the Redis cache read cannot be cancelled. So each page is also raced
+ * against the signal. When the budget runs out, the pages already extracted are
+ * used and the rest count as misses, instead of the whole phase waiting on a
+ * slow resolver.
+ *
+ * Exported for tests; `fetcher` defaults to the real fetch-and-extract.
+ *
+ * @param {Array<{ url: string, title?: string, engine?: string, publishedAt?: Date|null }>} hits
+ * @param {AbortSignal} [signal]
+ * @param {typeof fetchAndExtract} [fetcher]
  */
-async function fetchPages(hits, signal) {
+export async function fetchPages(hits, signal, fetcher = fetchAndExtract) {
+  if (signal?.aborted) return [];
+
   const settled = await Promise.allSettled(
-    hits.map(async (hit) => {
-      const page = await fetchAndExtract(hit.url, { signal });
-      if (!page) return null;
-      return {
-        ...page,
-        // The search engine's own date is kept when the page declares none;
-        // engines often know a publication date the HTML omits.
-        publishedAt: page.publishedAt || hit.publishedAt || null,
-        searchTitle: hit.title,
-        engine: hit.engine,
-      };
-    }),
+    hits.map((hit) =>
+      settleBeforeAbort(
+        (async () => {
+          const page = await fetcher(hit.url, { signal });
+          if (!page) return null;
+          return {
+            ...page,
+            // The search engine's own date is kept when the page declares none;
+            // engines often know a publication date the HTML omits.
+            publishedAt: page.publishedAt || hit.publishedAt || null,
+            searchTitle: hit.title,
+            engine: hit.engine,
+          };
+        })(),
+        signal,
+      ),
+    ),
   );
 
   return settled
     .filter((r) => r.status === 'fulfilled' && r.value)
     .map((r) => r.value);
+}
+
+/**
+ * Resolves with `promise`'s value, or with null as soon as `signal` aborts,
+ * whichever comes first. The losing promise keeps running and its result is
+ * dropped. Its fetch has already been aborted by the same signal.
+ */
+function settleBeforeAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.resolve(null);
+  }
+
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 /**
@@ -241,7 +289,10 @@ function selectCandidates(pages) {
 /** Cosine similarity against the query, using the local embedding server. */
 async function scoreByEmbedding(question, candidates) {
   const [queryVector, passageVectors] = await Promise.all([
-    embedQuery(question),
+    // The query is queued alongside up to WEB_MAX_RERANK_PASSAGES passages on
+    // the same server, so it keeps the long timeout. `withDeadline` in
+    // computeScores is what bounds this path.
+    embedQuery(question, { timeoutMs: env.ai.embeddings.requestTimeoutMs }),
     embedPassages(candidates.map((c) => c.text)),
   ]);
 

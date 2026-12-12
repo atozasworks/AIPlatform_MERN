@@ -36,9 +36,9 @@ export function normalize(vector) {
   return vector.map((v) => v / magnitude);
 }
 
-async function callEmbeddingServer(inputs) {
+async function callEmbeddingServer(inputs, { timeoutMs = env.ai.embeddings.requestTimeoutMs } = {}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), env.ai.embeddings.requestTimeoutMs);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(`${BASE_URL}/v1/embeddings`, {
@@ -93,20 +93,27 @@ async function callEmbeddingServer(inputs) {
 }
 
 /** Embeds text in batches so a large ingest cannot exhaust the server's slots. */
-async function embedBatched(texts) {
+async function embedBatched(texts, options) {
   const out = [];
   const size = Math.max(1, env.ai.embeddings.batchSize);
   for (let i = 0; i < texts.length; i += size) {
     const batch = texts.slice(i, i + size);
     // Sequential by design: parallel batches would starve chat generations.
-    out.push(...(await callEmbeddingServer(batch)));
+    out.push(...(await callEmbeddingServer(batch, options)));
   }
   return out;
 }
 
-/** Embeds a search query, wrapped in the model's query instruction. */
-export async function embedQuery(text) {
-  const [vector] = await embedBatched([`${env.ai.embeddings.queryPrefix}${String(text).trim()}`]);
+/**
+ * Embeds a search query, wrapped in the model's query instruction.
+ *
+ * Runs on the chat answer path, so it uses the short query timeout rather than
+ * the ingest one. See `EMBEDDING_QUERY_TIMEOUT_MS` in config/env.js.
+ */
+export async function embedQuery(text, { timeoutMs = env.ai.embeddings.queryTimeoutMs } = {}) {
+  const [vector] = await embedBatched([`${env.ai.embeddings.queryPrefix}${String(text).trim()}`], {
+    timeoutMs,
+  });
   return vector;
 }
 
