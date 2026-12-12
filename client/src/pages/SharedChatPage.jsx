@@ -5,6 +5,7 @@ import Spinner from '../components/ui/Spinner.jsx';
 import ThemeToggle from '../components/ui/ThemeToggle.jsx';
 import { InstallAppButton } from '../context/PwaInstallContext.jsx';
 import MessageAttachments from '../components/chat/MessageAttachments.jsx';
+import Markdown from '../components/chat/Markdown.jsx';
 import { getMessageDisplay } from '../lib/attachments.js';
 
 export default function SharedChatPage() {
@@ -97,7 +98,14 @@ export default function SharedChatPage() {
                           <MessageAttachments attachments={display.attachments} align="start" />
                         </div>
                       )}
-                      {display.text && <div className="whitespace-pre-wrap">{display.text}</div>}
+                      {display.text &&
+                        (isUser ? (
+                          <div className="whitespace-pre-wrap break-words">{display.text}</div>
+                        ) : (
+                          // Answers are written in Markdown; show them formatted,
+                          // as the chat itself does. Raw HTML is never executed.
+                          <Markdown>{display.text}</Markdown>
+                        ))}
                     </div>
                   );
                 })}

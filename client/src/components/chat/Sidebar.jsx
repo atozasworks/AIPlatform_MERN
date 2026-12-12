@@ -5,6 +5,7 @@ import { useAuth } from '../../store/auth.js';
 import { relativeTime } from '../../lib/time.js';
 import ConfirmModal from '../ui/ConfirmModal.jsx';
 import ShareLinkModal from '../ui/ShareLinkModal.jsx';
+import ExportChatModal from './ExportChatModal.jsx';
 
 export default function Sidebar({ open, onClose, onCollapse }) {
   const conversations = useChat((s) => s.conversations);
@@ -27,6 +28,7 @@ export default function Sidebar({ open, onClose, onCollapse }) {
   const [renameValue, setRenameValue] = useState('');
   const [shareNotice, setShareNotice] = useState(null);
   const [shareUrl, setShareUrl] = useState(null);
+  const [exporting, setExporting] = useState(null);
   const menuRef = useRef(null);
 
   useEffect(() => {
@@ -111,6 +113,11 @@ export default function Sidebar({ open, onClose, onCollapse }) {
       setShareNotice(err.message || 'Could not create share link');
       setTimeout(() => setShareNotice(null), 4000);
     }
+  };
+
+  const handleExport = (c) => {
+    setMenuId(null);
+    setExporting({ id: c.id, title: c.title || '' });
   };
 
   const handleDelete = async (c) => {
@@ -206,6 +213,7 @@ export default function Sidebar({ open, onClose, onCollapse }) {
             {showArchived ? 'Unarchive' : 'Archive'}
           </MenuBtn>
           <MenuBtn onClick={() => handleShare(c)}>Share</MenuBtn>
+          <MenuBtn onClick={() => handleExport(c)}>Export</MenuBtn>
           <MenuBtn danger onClick={() => handleDelete(c)}>
             Delete
           </MenuBtn>
@@ -406,6 +414,8 @@ export default function Sidebar({ open, onClose, onCollapse }) {
         url={shareUrl}
         onClose={() => setShareUrl(null)}
       />
+
+      <ExportChatModal conversation={exporting} onClose={() => setExporting(null)} />
     </>
   );
 }

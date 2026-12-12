@@ -65,9 +65,9 @@ function CodeBlock({ lang, children }) {
   };
   return (
     <div className="relative my-3">
-      <div className="flex items-center justify-between rounded-t-lg bg-slate-800 px-3 py-1.5 text-xs text-slate-300">
+      <div className="code-block-bar flex items-center justify-between rounded-t-lg bg-slate-800 px-3 py-1.5 text-xs text-slate-300">
         <span>{lang}</span>
-        <button onClick={copy} className="hover:text-white">
+        <button type="button" onClick={copy} className="hover:text-white">
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
