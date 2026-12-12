@@ -44,7 +44,11 @@ export const usePublicChat = create((set, get) => ({
   session: null,
   selectedProvider: 'llamacpp',
   selectedModel: '',
+  /** Answer modes a guest may choose from. */
+  profiles: [],
   selectedProfile: 'balanced',
+  /** The server's default answer mode; a new chat starts in it. */
+  defaultProfile: 'balanced',
   generation: { ...emptyGeneration },
   isStreaming: false,
   loadingHistory: true,
@@ -86,14 +90,35 @@ export const usePublicChat = create((set, get) => ({
         api.get('/public/profiles').catch(() => ({ profiles: [], default: 'balanced' })),
       ]);
       const firstAvailable = models.find((m) => m.available);
+      const profiles = profileData.profiles || [];
+      const defaultProfile = profileData.default || 'balanced';
+      // If a chat was opened before the catalogue arrived, keep its mode.
+      const activeProfile = get().session?.profile;
       set({
         selectedProvider: firstAvailable?.provider || 'llamacpp',
         selectedModel: firstAvailable?.id || '',
-        selectedProfile: profileData.default || 'balanced',
+        profiles,
+        defaultProfile,
+        selectedProfile: profiles.some((p) => p.id === activeProfile)
+          ? activeProfile
+          : defaultProfile,
       });
     } catch {
       // Non-fatal: stream endpoints resolve the default engine themselves.
     }
+  },
+
+  setProfile(profile) {
+    set({ selectedProfile: profile });
+  },
+
+  /**
+   * The answer mode a session was last used with, or the default when the
+   * server no longer offers that mode.
+   */
+  _profileFor(session) {
+    const { profiles, defaultProfile } = get();
+    return profiles.some((p) => p.id === session?.profile) ? session.profile : defaultProfile;
   },
 
   async loadSessions(q) {
@@ -130,6 +155,8 @@ export const usePublicChat = create((set, get) => ({
       activeId: null,
       session: null,
       messages: [],
+      // A mode chosen for one chat should not silently carry into the next.
+      selectedProfile: get().defaultProfile,
     });
   },
 
@@ -153,6 +180,8 @@ export const usePublicChat = create((set, get) => ({
         activeId: session.id,
         messages: (messages || []).map(mapMessage),
         loadingHistory: false,
+        // Show the mode this chat was last answered in.
+        selectedProfile: get()._profileFor(session),
       });
     } catch (err) {
       set({
@@ -383,11 +412,16 @@ export const usePublicChat = create((set, get) => ({
       },
     };
 
+    // The server saves the mode with the session on this send; mirror it so
+    // reopening the chat shows the same mode without a reload.
+    const profile = get().selectedProfile;
+    get()._patchSessionLocal(activeId, { profile });
+
     const payload = {
       content,
       provider: get().selectedProvider,
       model: get().selectedModel || undefined,
-      profile: get().selectedProfile,
+      profile,
       clientMessageId,
     };
 

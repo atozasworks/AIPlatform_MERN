@@ -43,6 +43,8 @@ export const useChat = create((set, get) => ({
   /** `{ available, reason }` — drives the live-web badge in the header. */
   webRetrieval: null,
   selectedProfile: 'balanced',
+  /** The server's default answer mode; a new chat starts in it. */
+  defaultProfile: 'balanced',
   generation: { ...emptyGeneration },
   /**
    * Derived from `generation.phase` and kept as a plain field rather than a
@@ -86,10 +88,17 @@ export const useChat = create((set, get) => ({
 
       const models = modelData.models || [];
       const chosen = models.find((m) => m.id === modelData.default) || models[0];
+      const profiles = profileData.profiles || [];
+      const defaultProfile = profileData.default || 'balanced';
+      // If a chat was opened before the catalogue arrived, keep its mode.
+      const active = get().conversations.find((c) => c.id === get().activeId);
 
       set({
-        profiles: profileData.profiles || [],
-        selectedProfile: profileData.default || 'balanced',
+        profiles,
+        defaultProfile,
+        selectedProfile: profiles.some((p) => p.id === active?.profile)
+          ? active.profile
+          : defaultProfile,
         selectedProvider: chosen?.provider || 'llamacpp',
         selectedModel: chosen?.id || '',
         modelLabel: chosen?.label || '',
@@ -165,8 +174,22 @@ export const useChat = create((set, get) => ({
       allMessages: [],
       branchChoices: {},
       messages: [],
+      // A mode chosen for one chat should not silently carry into the next.
+      selectedProfile: get().defaultProfile,
     });
     return null;
+  },
+
+  /**
+   * The answer mode a conversation was last used with. Falls back to the
+   * default when the server no longer offers that mode (for example "Live web"
+   * after web retrieval is switched off).
+   */
+  _profileFor(conversation) {
+    const { profiles, defaultProfile } = get();
+    return profiles.some((p) => p.id === conversation?.profile)
+      ? conversation.profile
+      : defaultProfile;
   },
 
   /** Persist a conversation the first time the user actually sends a message. */
@@ -191,7 +214,15 @@ export const useChat = create((set, get) => ({
     if (get().activeId !== id) {
       await get()._stopActiveGeneration();
     }
-    set({ activeId: id, allMessages: [], branchChoices: {}, messages: [] });
+    const conversation = get().conversations.find((c) => c.id === id);
+    set({
+      activeId: id,
+      allMessages: [],
+      branchChoices: {},
+      messages: [],
+      // Show the mode this chat was last answered in.
+      selectedProfile: get()._profileFor(conversation),
+    });
     const { messages } = await api.get(`/conversations/${id}/messages`);
     if (get().activeId === id) get()._syncPath(messages, {});
   },
@@ -352,6 +383,15 @@ export const useChat = create((set, get) => ({
     }
 
     const activeId = await get()._ensureConversation();
+
+    // The server saves the mode with the conversation on this send; mirror it
+    // so reopening the chat shows the same mode without a reload.
+    const profile = get().selectedProfile;
+    set((s) => ({
+      conversations: s.conversations.map((c) =>
+        c.id === activeId && c.profile !== profile ? { ...c, profile } : c,
+      ),
+    }));
 
     const clientMessageId = crypto.randomUUID();
     let userId = `tmp-user-${clientMessageId}`;
@@ -544,7 +584,7 @@ export const useChat = create((set, get) => ({
         content: text,
         provider: get().selectedProvider,
         model: get().selectedModel || undefined,
-        profile: get().selectedProfile,
+        profile,
         clientMessageId,
         ...(attachments?.length ? { attachments } : {}),
         // Always sent explicitly so edit siblings land on the right parent.

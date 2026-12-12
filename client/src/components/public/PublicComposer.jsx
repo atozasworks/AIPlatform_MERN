@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { usePublicChat, PHASE } from '../../store/publicChat.js';
+import ModePicker from '../chat/ModePicker.jsx';
 
 export default function PublicComposer() {
   const [text, setText] = useState('');
@@ -7,6 +8,10 @@ export default function PublicComposer() {
   const generation = usePublicChat((s) => s.generation);
   const sendMessage = usePublicChat((s) => s.sendMessage);
   const stopStreaming = usePublicChat((s) => s.stopStreaming);
+  const profiles = usePublicChat((s) => s.profiles);
+  const selectedProfile = usePublicChat((s) => s.selectedProfile);
+  const defaultProfile = usePublicChat((s) => s.defaultProfile);
+  const setProfile = usePublicChat((s) => s.setProfile);
   const textareaRef = useRef(null);
 
   const submit = async () => {
@@ -52,7 +57,13 @@ export default function PublicComposer() {
           onKeyDown={onKeyDown}
           rows={1}
           placeholder="Ask anything....."
-          className="max-h-52 flex-1 resize-none self-center bg-transparent py-2 outline-none"
+          className="max-h-52 min-w-0 flex-1 resize-none self-center bg-transparent py-2 outline-none"
+        />
+        <ModePicker
+          profiles={profiles}
+          value={selectedProfile}
+          defaultId={defaultProfile}
+          onChange={setProfile}
         />
         {isStreaming ? (
           <button

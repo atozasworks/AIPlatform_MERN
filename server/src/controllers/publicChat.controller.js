@@ -79,7 +79,11 @@ export const listModels = asyncHandler(async (_req, res) =>
 /** GET /public/profiles */
 export const listPromptProfiles = asyncHandler(async (_req, res) =>
   sendSuccess(res, {
-    profiles: listProfiles().map((p) => ({ ...p, usesRetrieval: false })),
+    // Guests have no documents, so a mode that answers only from documents is
+    // not offered: resolveGuestProfile would quietly swap it for the default.
+    profiles: listProfiles()
+      .filter((p) => !resolveProfile(p.id).requireRetrieval)
+      .map((p) => ({ ...p, usesRetrieval: false })),
     default: env.ai.defaultProfile,
   }),
 );
@@ -247,6 +251,13 @@ export const streamPublic = asyncHandler(async (req, res) => {
         status: 'complete',
         ...(clientMessageId ? { clientMeta: { clientMessageId } } : {}),
       });
+    }
+
+    // Remember the answer mode with the session, so reopening the chat shows
+    // the mode it was last answered in (signed-in conversations do the same).
+    if (room.profile !== profile.id) {
+      room.profile = profile.id;
+      await room.save();
     }
 
     const sessionTitle = await maybeTitleGuestSession(room, content);

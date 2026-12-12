@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useChat } from '../../store/chat.js';
 import { api } from '../../lib/api.js';
 import QueueStatus from './QueueStatus.jsx';
+import ModePicker from './ModePicker.jsx';
 import {
   DEFAULT_ATTACHMENT_PROMPT,
   attachmentBlock,
@@ -37,6 +38,10 @@ export default function Composer() {
   const isStreaming = useChat((s) => s.isStreaming);
   const sendMessage = useChat((s) => s.sendMessage);
   const stopStreaming = useChat((s) => s.stopStreaming);
+  const profiles = useChat((s) => s.profiles);
+  const selectedProfile = useChat((s) => s.selectedProfile);
+  const defaultProfile = useChat((s) => s.defaultProfile);
+  const setProfile = useChat((s) => s.setProfile);
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
 
@@ -255,7 +260,13 @@ export default function Composer() {
           onKeyDown={onKeyDown}
           rows={1}
           placeholder="Ask me anything, I'm here to help you with answers, ideas, and more."
-          className="max-h-52 flex-1 resize-none self-center bg-transparent py-2 outline-none"
+          className="max-h-52 min-w-0 flex-1 resize-none self-center bg-transparent py-2 outline-none"
+        />
+        <ModePicker
+          profiles={profiles}
+          value={selectedProfile}
+          defaultId={defaultProfile}
+          onChange={setProfile}
         />
         <button
           type="button"
