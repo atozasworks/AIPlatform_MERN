@@ -11,8 +11,9 @@
     "start": "node src/index.js",
     "start:worker": "node src/worker.js",
     "test": "node --test test/*.test.js",
-    "test:e2e": "node --test --test-concurrency=1 test/integration/*.e2e.test.js",
+    "test:e2e": "node --test --test-force-exit --test-concurrency=1 test/integration/*.e2e.test.js",
     "create-admin": "node scripts/create-admin.mjs",
+    "rag:backfill": "node scripts/rag-backfill.mjs",
     "postinstall": "node scripts/build-auth-kit.mjs"
   },
   "dependencies": {

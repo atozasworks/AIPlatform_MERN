@@ -123,6 +123,37 @@ export async function embedPassages(texts) {
   return embedBatched(texts.map((t) => `${env.ai.embeddings.passagePrefix}${String(t).trim()}`));
 }
 
+/** True when an error means "the embedding server could not be used right now". */
+export function isEmbeddingOutage(err) {
+  return err?.code === 'EMBEDDING_UNAVAILABLE' || err?.code === 'EMBEDDING_TIMEOUT';
+}
+
+/**
+ * Embeds document chunks when the embedding server can be used, and returns
+ * null when it cannot (switched off, down, or timed out).
+ *
+ * An upload must not fail because of an embedding outage: the user attached a
+ * file to ask about it now, and the text has already been extracted. Without
+ * vectors the document is still stored and found by keyword search — the same
+ * degraded mode retrieval already runs in while the server is down — and it is
+ * embedded later by `backfillEmbeddings`.
+ *
+ * Any other failure (a bug, a malformed response we cannot explain) still throws.
+ */
+export async function embedPassagesIfAvailable(
+  texts,
+  { embed = embedPassages, enabled = env.ai.embeddings.enabled } = {},
+) {
+  if (!enabled) return null;
+  try {
+    return await embed(texts);
+  } catch (err) {
+    if (!isEmbeddingOutage(err)) throw err;
+    logger.warn({ err: err.message }, 'Embedding unavailable; storing document for keyword search only');
+    return null;
+  }
+}
+
 export function isEmbeddingEnabled() {
   return env.ai.embeddings.enabled;
 }
