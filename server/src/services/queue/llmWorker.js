@@ -7,7 +7,7 @@ import { createStreamPublisher } from './streamBus.js';
 import { releaseSlot } from './userLimits.js';
 import { requestPermission, recordSuccess, recordFailure } from './circuitBreaker.js';
 import { aiGateway } from '../ai/AIGateway.js';
-import { resolveProfile } from '../ai/prompts.js';
+import { resolveProfile, regenerateSampling } from '../ai/prompts.js';
 import { buildSystemPrompt } from '../ai/systemPrompt.js';
 import { buildBudgetedMessages } from '../ai/tokenBudget.js';
 import { retrieve } from '../rag/retriever.js';
@@ -241,7 +241,8 @@ async function processJob(job) {
       model,
       messages: budgeted.messages,
       options: {
-        sampling: profile.sampling,
+        // A regenerate must not repeat the earlier answer word for word.
+        sampling: data.regenerate ? regenerateSampling(profile.sampling) : profile.sampling,
         maxTokens: profile.maxTokens,
         signal: abort.signal,
       },

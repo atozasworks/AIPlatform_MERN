@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveProfile, listProfiles } from '../src/services/ai/prompts.js';
+import {
+  resolveProfile,
+  listProfiles,
+  regenerateSampling,
+  REGENERATE_MIN_TEMPERATURE,
+} from '../src/services/ai/prompts.js';
 import { env } from '../src/config/env.js';
 
 /**
@@ -80,4 +85,23 @@ test('every advertised profile resolves and is clamped to the output ceiling', (
 test('a caller cannot raise the output budget above the operator ceiling', () => {
   const resolved = resolveProfile('balanced', { maxTokens: 1_000_000 });
   assert.ok(resolved.maxTokens <= env.limits.maxOutputTokensNormal);
+});
+
+test('a regenerated answer is sampled warmer, so it is not a copy of the first', () => {
+  for (const advertised of listProfiles()) {
+    const { sampling } = resolveProfile(advertised.id);
+    const warmer = regenerateSampling(sampling);
+
+    assert.ok(warmer.temperature >= REGENERATE_MIN_TEMPERATURE, advertised.id);
+    assert.ok(warmer.temperature > sampling.temperature, advertised.id);
+    // Everything else the profile tuned stays as it was.
+    assert.equal(warmer.topP, sampling.topP);
+    assert.equal(warmer.repeatPenalty, sampling.repeatPenalty);
+    // The profile itself is not altered for the next normal request.
+    assert.equal(resolveProfile(advertised.id).sampling.temperature, sampling.temperature);
+  }
+});
+
+test('a setting already warmer than the regenerate floor is left alone', () => {
+  assert.equal(regenerateSampling({ temperature: 0.9 }).temperature, 0.9);
 });

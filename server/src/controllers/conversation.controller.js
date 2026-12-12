@@ -11,6 +11,7 @@ import {
   disableConversationShare,
   prepareMessageEdit,
   setMessagePrivate,
+  setMessageFeedback,
 } from '../services/conversation.service.js';
 import { sendPrivateCodeEmail } from '../services/email.service.js';
 import { logger } from '../config/logger.js';
@@ -66,6 +67,17 @@ export const unshare = asyncHandler(async (req, res) => {
 export const editMessage = asyncHandler(async (req, res) => {
   const prep = await prepareMessageEdit(req.user._id, req.params.id, req.params.messageId);
   return sendSuccess(res, { ...prep, content: req.body.content });
+});
+
+/** Saves (or clears) the user's 👍 / 👎 on an assistant reply. */
+export const messageFeedback = asyncHandler(async (req, res) => {
+  const message = await setMessageFeedback(
+    req.user._id,
+    req.params.id,
+    req.params.messageId,
+    req.body.feedback,
+  );
+  return sendSuccess(res, { messageId: String(message._id), feedback: message.feedback });
 });
 
 /**

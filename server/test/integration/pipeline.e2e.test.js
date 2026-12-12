@@ -63,6 +63,9 @@ let cookies = '';
 const MOCK_TOKENS = ['<think>', 'hidden ', 'reasoning', '</think>', 'Hello', ' from', ' ATOZAS'];
 const EXPECTED_TEXT = 'Hello from ATOZAS';
 
+/** Temperature of each completion the mock was asked for, in order. */
+const seenTemperatures = [];
+
 /** Minimal llama-server stand-in: /health, /props and streaming completions. */
 function startMockLlama() {
   return new Promise((resolve) => {
@@ -86,6 +89,14 @@ function startMockLlama() {
       }
 
       if (req.url.endsWith('/chat/completions')) {
+        let raw = '';
+        for await (const chunk of req) raw += chunk;
+        try {
+          seenTemperatures.push(JSON.parse(raw).temperature);
+        } catch {
+          seenTemperatures.push(undefined);
+        }
+
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
           'Cache-Control': 'no-cache',
@@ -329,6 +340,113 @@ test('the same clientMessageId does not produce a duplicate user message', async
   const userMessages = data.messages.filter((m) => m.role === 'user');
 
   assert.equal(userMessages.length, 1, 'retry created a duplicate user message');
+});
+
+test('regenerate adds a second reply to the same prompt, and it can be rated and shared', async () => {
+  // A user of its own: this test must not eat into the per-minute quota that
+  // the rate-limit test below counts on.
+  const [{ User }, tokens] = await Promise.all([
+    import('../../src/models/User.js'),
+    import('../../src/utils/tokens.js'),
+  ]);
+  const user = await User.create({
+    email: `e2e-regen-${RUN_ID}@atozasai.com`,
+    name: 'E2E Regenerate',
+    emailVerified: true,
+  });
+  const Cookie = [
+    `${tokens.COOKIE_NAMES.access}=${tokens.signAccessToken(user)}`,
+    `${tokens.COOKIE_NAMES.refresh}=${tokens.signRefreshToken(user)}`,
+  ].join('; ');
+  const as = (path, options = {}) => api(path, { ...options, headers: { Cookie } });
+  const post = (path, body) => as(path, { method: 'POST', body: JSON.stringify(body) });
+
+  const created = await (await post('/api/v1/conversations', {})).json();
+  const conversationId = created.data.conversation.id;
+  const loadMessages = async () =>
+    (await (await as(`/api/v1/conversations/${conversationId}/messages`)).json()).data.messages;
+
+  // First answer.
+  await readSse(
+    await post(`/api/v1/conversations/${conversationId}/stream`, {
+      content: 'Explain it once',
+      clientMessageId: crypto.randomUUID(),
+    }),
+  );
+  const [prompt, firstReply] = await loadMessages();
+  const firstTemperature = seenTemperatures.at(-1);
+  assert.equal(prompt.role, 'user');
+  assert.equal(firstReply.status, 'complete');
+
+  // Regenerate: no `content` is sent — the server answers its stored prompt.
+  const regenerateId = crypto.randomUUID();
+  const regenerate = () =>
+    post(`/api/v1/conversations/${conversationId}/stream`, {
+      regenerateOf: prompt.id,
+      clientMessageId: regenerateId,
+    });
+
+  const res = await regenerate();
+  assert.equal(res.status, 200);
+  const frames = await readSse(res);
+  const meta = frames.find((f) => f.event === 'meta');
+  assert.equal(meta.data.userMessageId, prompt.id, 'regenerate must answer the existing prompt');
+  assert.notEqual(meta.data.assistantMessageId, firstReply.id, 'regenerate must not reuse the old reply');
+  assert.ok(frames.some((f) => f.event === 'completed'), 'regenerate did not complete');
+  // Same low temperature would mostly reproduce the first answer word for word.
+  assert.ok(
+    seenTemperatures.at(-1) > firstTemperature,
+    `regenerate must sample warmer (first ${firstTemperature}, regenerate ${seenTemperatures.at(-1)})`,
+  );
+
+  let messages = await loadMessages();
+  assert.equal(messages.filter((m) => m.role === 'user').length, 1, 'regenerate created a second prompt');
+  let replies = messages.filter((m) => m.role === 'assistant');
+  assert.equal(replies.length, 2, 'the earlier reply must be kept beside the new one');
+  assert.ok(replies.every((r) => r.parentMessage === prompt.id), 'both replies must hang off the prompt');
+  assert.equal(replies[0].id, firstReply.id);
+  assert.equal(replies[0].content, EXPECTED_TEXT, 'the earlier reply was overwritten');
+
+  // A retried regenerate (same client id) replays the answer instead of adding a third.
+  const retryFrames = await readSse(await regenerate());
+  assert.equal(retryFrames.find((f) => f.event === 'meta').data.replayed, true);
+  messages = await loadMessages();
+  replies = messages.filter((m) => m.role === 'assistant');
+  assert.equal(replies.length, 2, 'a retried regenerate added another reply');
+
+  // Regenerating something that is not a prompt is refused.
+  const bad = await post(`/api/v1/conversations/${conversationId}/stream`, {
+    regenerateOf: firstReply.id,
+    clientMessageId: crypto.randomUUID(),
+  });
+  assert.equal(bad.status, 400);
+
+  // ── Rating ──
+  const feedbackUrl = (id) => `/api/v1/conversations/${conversationId}/messages/${id}/feedback`;
+  const liked = await post(feedbackUrl(replies[1].id), { feedback: 'dislike' });
+  assert.equal(liked.status, 200);
+  assert.equal((await loadMessages()).find((m) => m.id === replies[1].id).feedback, 'dislike');
+
+  await post(feedbackUrl(replies[1].id), { feedback: null });
+  assert.equal((await loadMessages()).find((m) => m.id === replies[1].id).feedback, null);
+
+  assert.equal((await post(feedbackUrl(prompt.id), { feedback: 'like' })).status, 400, 'a prompt cannot be rated');
+  assert.equal((await post(feedbackUrl(replies[1].id), { feedback: 'meh' })).status, 400);
+  // Another account must not be able to rate this user's reply.
+  const foreign = await api(feedbackUrl(replies[1].id), {
+    method: 'POST',
+    body: JSON.stringify({ feedback: 'like' }),
+  });
+  assert.equal(foreign.status, 404);
+
+  // ── Shared link: one conversation, not every version in a row ──
+  const shared = await (await post(`/api/v1/conversations/${conversationId}/share`, {})).json();
+  const view = await (await fetch(`${baseUrl}/api/v1/public/shared/${shared.data.shareToken}`)).json();
+  assert.deepEqual(
+    view.data.messages.map((m) => m.id),
+    [prompt.id, replies[1].id],
+    'a shared link must show the prompt once with its newest answer',
+  );
 });
 
 test('stop generation cancels the running job', async () => {

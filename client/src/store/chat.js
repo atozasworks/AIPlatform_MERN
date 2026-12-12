@@ -1,7 +1,12 @@
 import { create } from 'zustand';
 import { api } from '../lib/api.js';
 import { streamChat, resumeStream } from '../lib/stream.js';
-import { buildDisplayPath, parentKey } from '../lib/messageTree.js';
+import {
+  buildDisplayPath,
+  getAssistantSiblings,
+  getUserSiblings,
+  parentKey,
+} from '../lib/messageTree.js';
 
 /**
  * Chat state: full message tree + branch choices. `messages` is the linearized
@@ -306,16 +311,21 @@ export const useChat = create((set, get) => ({
     await stream.cancel();
   },
 
-  /** Switch to another edit version of a user prompt (`< 1/2 >`). */
+  /**
+   * Switch to another version (`< 1/2 >`): an edited prompt for a user message,
+   * a regenerated answer for an assistant message.
+   */
   selectVersion(messageId, direction) {
     const { allMessages, branchChoices } = get();
     const msg = allMessages.find((m) => m.id === messageId);
-    if (!msg || msg.role !== 'user') return;
+    if (!msg || (msg.role !== 'user' && msg.role !== 'assistant')) return;
 
-    const key = parentKey(msg.parentMessage);
-    const siblings = allMessages
-      .filter((m) => m.role === 'user' && parentKey(m.parentMessage) === key)
-      .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+    // Prompt versions share a parent; answer versions share a user message.
+    const isUser = msg.role === 'user';
+    const key = isUser ? parentKey(msg.parentMessage) : String(msg.parentMessage);
+    const siblings = isUser
+      ? getUserSiblings(allMessages, msg)
+      : getAssistantSiblings(allMessages, msg.parentMessage);
 
     const idx = siblings.findIndex((s) => s.id === messageId);
     if (idx < 0) return;
@@ -324,14 +334,60 @@ export const useChat = create((set, get) => ({
     if (next < 0 || next >= siblings.length) return;
 
     const nextChoices = { ...branchChoices, [key]: siblings[next].id };
+    // Forget choices made on branches that are no longer on screen, so coming
+    // back to them later shows their newest version again.
     const path = buildDisplayPath(allMessages, nextChoices);
-    const keep = new Set(['root']);
-    for (const m of path) {
-      if (m.role === 'assistant') keep.add(String(m.id));
-      if (m.role === 'user') keep.add(parentKey(m.parentMessage));
-    }
+    const keep = new Set(['root', ...path.map((m) => String(m.id))]);
     const pruned = Object.fromEntries(Object.entries(nextChoices).filter(([k]) => keep.has(k)));
     get()._syncPath(allMessages, pruned);
+  },
+
+  /**
+   * Answer the same prompt again. The new reply is saved beside the earlier
+   * ones (`< 1/2 >`), so nothing is lost. Works on any reply in the chat, and
+   * doubles as "retry" for a reply that failed.
+   */
+  async regenerateMessage(assistantMessageId) {
+    if (get().generation.phase !== PHASE.IDLE) return;
+    const reply = get().allMessages.find((m) => m.id === assistantMessageId);
+    if (!reply || reply.role !== 'assistant' || !reply.parentMessage) return;
+
+    const prompt = get().allMessages.find((m) => m.id === reply.parentMessage);
+    // The prompt must be saved on the server before it can be answered again.
+    if (!prompt || String(prompt.id).startsWith('tmp-')) return;
+
+    await get().sendMessage(prompt.content, { regenerateOf: prompt.id });
+  },
+
+  /**
+   * Rate a reply 👍 / 👎; `null` clears the rating. Shown at once and rolled
+   * back if the server refuses it.
+   */
+  async setFeedback(messageId, feedback) {
+    if (String(messageId).startsWith('tmp-')) return;
+    const activeId = get().activeId;
+    const current = get().allMessages.find((m) => m.id === messageId);
+    if (!activeId || !current) return;
+
+    const apply = (value) => {
+      const next = get().allMessages.map((m) =>
+        m.id === messageId ? { ...m, feedback: value } : m,
+      );
+      get()._syncPath(next, get().branchChoices);
+    };
+
+    const previous = current.feedback ?? null;
+    apply(feedback);
+    try {
+      await api.post(`/conversations/${activeId}/messages/${messageId}/feedback`, { feedback });
+    } catch (err) {
+      // Only undo if the user has not rated again or left the chat meanwhile.
+      const now = get().allMessages.find((m) => m.id === messageId);
+      if (get().activeId === activeId && now && (now.feedback ?? null) === feedback) {
+        apply(previous);
+      }
+      throw err;
+    }
   },
 
   /**
@@ -372,8 +428,14 @@ export const useChat = create((set, get) => ({
   /**
    * `attachments` is display metadata only (`{ name, kind, thumbnail? }`): the
    * model reads the attachment text that is already inside `text`.
+   *
+   * `regenerateOf` is the id of an existing user message to answer again: no
+   * new user message is added, only another reply beside the earlier ones.
    */
-  async sendMessage(text, { parentMessageId, allowFromEdit = false, attachments = [] } = {}) {
+  async sendMessage(
+    text,
+    { parentMessageId, allowFromEdit = false, attachments = [], regenerateOf = null } = {},
+  ) {
     if (get().generation.phase !== PHASE.IDLE) {
       if (allowFromEdit) {
         await get()._stopActiveGeneration();
@@ -394,12 +456,16 @@ export const useChat = create((set, get) => ({
     }));
 
     const clientMessageId = crypto.randomUUID();
-    let userId = `tmp-user-${clientMessageId}`;
+    // A regenerate answers a prompt that already has its real id.
+    let userId = regenerateOf || `tmp-user-${clientMessageId}`;
     let assistantId = `tmp-assistant-${clientMessageId}`;
 
     // Resolve parent for optimistic UI when continuing (not editing).
     let resolvedParent = parentMessageId;
-    if (resolvedParent === undefined) {
+    if (regenerateOf) {
+      const prompt = get().allMessages.find((m) => m.id === regenerateOf);
+      resolvedParent = prompt?.parentMessage ?? null;
+    } else if (resolvedParent === undefined) {
       const path = get().messages;
       const last = path[path.length - 1];
       resolvedParent = last ? last.id : null;
@@ -426,9 +492,14 @@ export const useChat = create((set, get) => ({
       createdAt: new Date().toISOString(),
     };
 
-    const allMessages = [...get().allMessages, userMsg, assistantMsg];
-    const key = parentKey(resolvedParent);
-    const branchChoices = { ...get().branchChoices, [key]: userId };
+    // Regenerating adds only the new reply and shows it in place of the old
+    // one; a normal send adds the prompt too and selects it at its fork.
+    const allMessages = regenerateOf
+      ? [...get().allMessages, assistantMsg]
+      : [...get().allMessages, userMsg, assistantMsg];
+    const branchChoices = regenerateOf
+      ? { ...get().branchChoices, [String(userId)]: assistantId }
+      : { ...get().branchChoices, [parentKey(resolvedParent)]: userId };
     get()._syncPath(allMessages, branchChoices);
     get()._setGeneration({ phase: PHASE.QUEUED, notice: null, position: 0 });
 
@@ -438,9 +509,11 @@ export const useChat = create((set, get) => ({
     };
 
     const renameId = (prevId, nextId, extra = {}) => {
-      const choices = { ...get().branchChoices };
-      for (const [k, v] of Object.entries(choices)) {
-        if (v === prevId) choices[k] = nextId;
+      // A temporary id can appear as a chosen version (value) and, for a user
+      // message, as the fork its replies hang off (key).
+      const choices = {};
+      for (const [k, v] of Object.entries(get().branchChoices)) {
+        choices[k === prevId ? nextId : k] = v === prevId ? nextId : v;
       }
       const next = get().allMessages.map((m) => {
         if (m.id === prevId) return { ...m, id: nextId, ...extra };
@@ -452,6 +525,20 @@ export const useChat = create((set, get) => ({
 
     // Ignore late SSE events after the user has switched away from this chat.
     const stillHere = () => get().activeId === activeId;
+
+    /**
+     * A regenerate the server never accepted (rate limit, outage, stopped
+     * before it started) saved nothing. Remove the placeholder reply so the
+     * earlier answer is shown again instead of an empty extra version.
+     */
+    const dropUnsavedRegenerate = () => {
+      if (!regenerateOf || !String(assistantId).startsWith('tmp-')) return false;
+      const rest = get().allMessages.filter((m) => m.id !== assistantId);
+      const choices = { ...get().branchChoices };
+      delete choices[String(userId)];
+      get()._syncPath(rest, choices);
+      return true;
+    };
 
     const handlers = {
       onMeta: (meta) => {
@@ -549,6 +636,10 @@ export const useChat = create((set, get) => ({
       onCancel: () => {
         sessionStorage.removeItem(`atozas:job:${activeId}`);
         if (!stillHere()) return;
+        if (dropUnsavedRegenerate()) {
+          get()._endGeneration();
+          return;
+        }
         patchById(assistantId, { status: 'stopped' });
         get()._endGeneration();
       },
@@ -556,6 +647,10 @@ export const useChat = create((set, get) => ({
       onError: (err) => {
         sessionStorage.removeItem(`atozas:job:${activeId}`);
         if (!stillHere()) return;
+        if (dropUnsavedRegenerate()) {
+          get()._endGeneration(err.message || 'Could not regenerate the answer. Please try again.');
+          return;
+        }
         const current = get().allMessages.find((m) => m.id === assistantId);
         patchById(assistantId, {
           status: 'error',
@@ -581,7 +676,8 @@ export const useChat = create((set, get) => ({
     const stream = streamChat(
       activeId,
       {
-        content: text,
+        // When regenerating, the server answers its own stored copy of the prompt.
+        ...(regenerateOf ? { regenerateOf } : { content: text }),
         provider: get().selectedProvider,
         model: get().selectedModel || undefined,
         profile,

@@ -46,6 +46,14 @@ export const messageIdSchema = {
   params: z.object({ id: objectId, messageId: objectId }),
 };
 
+/** `null` clears an earlier rating. */
+export const messageFeedbackSchema = {
+  params: z.object({ id: objectId, messageId: objectId }),
+  body: z.object({
+    feedback: z.enum(['like', 'dislike']).nullable(),
+  }),
+};
+
 export const listConversationsSchema = {
   query: z.object({
     search: z.string().trim().max(200).optional(),

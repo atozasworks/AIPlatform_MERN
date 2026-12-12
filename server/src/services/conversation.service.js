@@ -7,6 +7,10 @@ import { AppError } from '../utils/AppError.js';
 import { aiGateway } from './ai/AIGateway.js';
 import { isValidProfile } from './ai/prompts.js';
 import { env } from '../config/env.js';
+import { buildActivePath, selectSharedPath } from './messageTree.js';
+
+// Re-exported: the stream controller imports the path builder from here.
+export { buildActivePath };
 
 // Unambiguous alphabet (no 0/O/1/I) for a human-copyable, unique private code.
 const generatePrivateCode = customAlphabet('ABCDEFGHJKLMNPQRSTUVWXYZ23456789', 12);
@@ -20,54 +24,6 @@ export function withId(doc) {
   if (out.user) out.user = String(out.user);
   if (out.conversation) out.conversation = String(out.conversation);
   return out;
-}
-
-function parentKey(parentMessage) {
-  return parentMessage ? String(parentMessage) : 'root';
-}
-
-/** Walk the latest (or choice-selected) branch from root → leaf. */
-export function buildActivePath(messages, branchChoices = {}) {
-  const path = [];
-  let parentId = null;
-
-  while (true) {
-    const key = parentKey(parentId);
-    const siblings = messages
-      .filter(
-        (m) =>
-          m.role === 'user' &&
-          parentKey(m.parentMessage) === key &&
-          m.status !== 'error',
-      )
-      .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
-
-    if (!siblings.length) break;
-
-    const preferred = branchChoices[key];
-    const user =
-      (preferred && siblings.find((s) => String(s.id || s._id) === String(preferred))) ||
-      siblings[siblings.length - 1];
-
-    path.push(user);
-
-    const userId = String(user.id || user._id);
-    const assistants = messages
-      .filter(
-        (m) =>
-          m.role === 'assistant' &&
-          String(m.parentMessage) === userId &&
-          m.status !== 'error',
-      )
-      .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
-
-    if (!assistants.length) break;
-    const assistant = assistants[assistants.length - 1];
-    path.push(assistant);
-    parentId = String(assistant.id || assistant._id);
-  }
-
-  return path;
 }
 
 /**
@@ -239,21 +195,24 @@ export async function getSharedConversation(token) {
   }).lean();
   if (!convo) throw AppError.notFound('Shared chat not found');
 
-  const msgs = await Message.find({
+  // Private and unfinished messages are loaded too: they are needed to follow
+  // the tree, and selectSharedPath leaves them out of what is returned.
+  const all = await Message.find({
     conversation: convo._id,
     deletedAt: null,
-    isPrivate: { $ne: true },
     role: { $in: ['user', 'assistant'] },
-    status: { $nin: ['pending', 'streaming', 'error'] },
   })
     .sort({ createdAt: 1 })
-    .select('role content attachments status createdAt')
+    .select('role content attachments status createdAt parentMessage isPrivate')
     .lean();
+
+  // One straight conversation: the newest version at each edit or regenerate.
+  const msgs = selectSharedPath(all.map(withId));
 
   const messages = msgs
     .filter((m) => m.role === 'user' || (m.content && String(m.content).trim()))
     .map((m) => ({
-      id: String(m._id),
+      id: String(m.id),
       role: m.role,
       content: m.content || '',
       attachments: Array.isArray(m.attachments) ? m.attachments : [],
@@ -292,6 +251,50 @@ export async function prepareMessageEdit(userId, conversationId, messageId) {
     messageId: String(target._id),
     parentMessageId: target.parentMessage ? String(target.parentMessage) : null,
   };
+}
+
+/**
+ * Returns the user message whose answer is to be regenerated.
+ *
+ * Regenerating adds another assistant reply under the same user message, so
+ * the target must be a user message the caller owns in this conversation.
+ */
+export async function getRegenerateTarget(userId, conversationId, userMessageId) {
+  const target = await Message.findOne({
+    _id: userMessageId,
+    conversation: conversationId,
+    user: userId,
+    deletedAt: null,
+  });
+  if (!target) throw AppError.notFound('Message not found');
+  if (target.role !== 'user') {
+    throw AppError.badRequest('Only the answer to a user message can be regenerated');
+  }
+  return target;
+}
+
+/**
+ * Records the owner's rating of an assistant reply: 'like', 'dislike', or null
+ * to clear it. Only answers are rated; a rating on the user's own prompt would
+ * mean nothing.
+ */
+export async function setMessageFeedback(userId, conversationId, messageId, feedback) {
+  await getOwnedConversation(userId, conversationId);
+
+  const message = await Message.findOne({
+    _id: messageId,
+    conversation: conversationId,
+    user: userId,
+    deletedAt: null,
+  });
+  if (!message) throw AppError.notFound('Message not found');
+  if (message.role !== 'assistant') {
+    throw AppError.badRequest('Only assistant replies can be rated');
+  }
+
+  message.feedback = feedback;
+  await message.save();
+  return message;
 }
 
 /** Reserves a private code that no other message currently holds. */

@@ -8,6 +8,7 @@ import {
   listConversationsSchema,
   editMessageSchema,
   messageIdSchema,
+  messageFeedbackSchema,
 } from '../../validators/conversation.validator.js';
 import {
   chatStreamSchema,
@@ -36,6 +37,13 @@ router.post(
   validate(messageIdSchema),
   conversationController.makeMessagePrivate,
 );
+// Rate an assistant reply: 'like', 'dislike', or null to clear the rating.
+router.post(
+  '/:id/messages/:messageId/feedback',
+  validate(messageFeedbackSchema),
+  conversationController.messageFeedback,
+);
+
 router.patch('/:id', validate(updateConversationSchema), conversationController.update);
 router.post('/:id/share', validate(conversationIdSchema), conversationController.share);
 router.delete('/:id/share', validate(conversationIdSchema), conversationController.unshare);
