@@ -7,6 +7,8 @@ import {
   getUserSiblings,
   parentKey,
 } from '../lib/messageTree.js';
+import { pickDefaultProfile } from '../lib/settings.js';
+import { useAuth } from './auth.js';
 
 /**
  * Chat state: full message tree + branch choices. `messages` is the linearized
@@ -94,7 +96,13 @@ export const useChat = create((set, get) => ({
       const models = modelData.models || [];
       const chosen = models.find((m) => m.id === modelData.default) || models[0];
       const profiles = profileData.profiles || [];
-      const defaultProfile = profileData.default || 'balanced';
+      // The mode the user picked in Settings wins over the site default,
+      // as long as the server still offers it.
+      const defaultProfile = pickDefaultProfile(
+        profiles,
+        useAuth.getState().user?.settings?.defaultProfile,
+        profileData.default || 'balanced',
+      );
       // If a chat was opened before the catalogue arrived, keep its mode.
       const active = get().conversations.find((c) => c.id === get().activeId);
 

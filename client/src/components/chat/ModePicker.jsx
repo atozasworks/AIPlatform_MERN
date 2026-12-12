@@ -359,3 +359,6 @@ function CheckIcon({ className }) {
     </Svg>
   );
 }
+
+/** The user-facing name and description of an answer mode (also used by Settings). */
+export { present as presentMode };

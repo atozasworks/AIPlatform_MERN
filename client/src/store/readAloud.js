@@ -1,5 +1,11 @@
 import { create } from 'zustand';
-import { pickLocalVoice, speechLanguage, splitForSpeech, toSpeechText } from '../lib/speech.js';
+import {
+  pickLocalVoice,
+  readAloudRate,
+  speechLanguage,
+  splitForSpeech,
+  toSpeechText,
+} from '../lib/speech.js';
 
 /**
  * Read aloud: speaks an answer with a voice installed on the device.
@@ -63,10 +69,13 @@ export const useReadAloud = create((set, get) => ({
       if (mine === session) set({ speakingId: null });
     };
 
+    // The speed chosen in Settings (normal unless the user changed it).
+    const rate = readAloudRate();
     queue = chunks.map((chunk, index) => {
       const utterance = new SpeechSynthesisUtterance(chunk);
       utterance.voice = voice;
       utterance.lang = voice.lang;
+      utterance.rate = rate;
       if (index === chunks.length - 1) utterance.onend = finish;
       utterance.onerror = finish;
       return utterance;

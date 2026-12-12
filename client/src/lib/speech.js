@@ -51,6 +51,49 @@ export function grantVoiceConsent(storage = globalThis.localStorage) {
   }
 }
 
+/** Forgets the microphone notice was accepted, so it is shown again next time. */
+export function revokeVoiceConsent(storage = globalThis.localStorage) {
+  try {
+    storage?.removeItem(CONSENT_KEY);
+  } catch {
+    /* nothing was remembered, so there is nothing to forget */
+  }
+}
+
+const SPEED_KEY = 'atozas:read-aloud-speed';
+
+/** Read-aloud speeds on offer. `rate` is what the browser's speech engine takes. */
+export const READ_ALOUD_SPEEDS = [
+  { id: 'slow', label: 'Slow', rate: 0.85 },
+  { id: 'normal', label: 'Normal', rate: 1 },
+  { id: 'fast', label: 'Fast', rate: 1.25 },
+];
+
+/** The speed chosen on this device; 'normal' when none (or an unknown one) is saved. */
+export function getReadAloudSpeed(storage = globalThis.localStorage) {
+  try {
+    const saved = storage?.getItem(SPEED_KEY);
+    return READ_ALOUD_SPEEDS.some((s) => s.id === saved) ? saved : 'normal';
+  } catch {
+    return 'normal';
+  }
+}
+
+export function setReadAloudSpeed(id, storage = globalThis.localStorage) {
+  if (!READ_ALOUD_SPEEDS.some((s) => s.id === id)) return;
+  try {
+    storage?.setItem(SPEED_KEY, id);
+  } catch {
+    /* not remembered; reading stays at normal speed */
+  }
+}
+
+/** The speech-engine rate for the chosen speed. */
+export function readAloudRate(storage = globalThis.localStorage) {
+  const id = getReadAloudSpeed(storage);
+  return READ_ALOUD_SPEEDS.find((s) => s.id === id)?.rate ?? 1;
+}
+
 /**
  * Adds dictated words to what is already typed, with one space between them
  * and no stray space at the start.

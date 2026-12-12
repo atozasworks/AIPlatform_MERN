@@ -6,6 +6,7 @@ import ChatPage from './pages/ChatPage.jsx';
 import PublicChatPage from './pages/PublicChatPage.jsx';
 import SharedChatPage from './pages/SharedChatPage.jsx';
 import DocumentsPage from './pages/DocumentsPage.jsx';
+import SettingsPage from './pages/SettingsPage.jsx';
 import Spinner from './components/ui/Spinner.jsx';
 import { clearSsoAttempt, clearManualLogin } from './lib/sso.js';
 import { PwaInstallProvider } from './context/PwaInstallContext.jsx';
@@ -89,6 +90,14 @@ export default function App() {
           element={
             <PrivateRoute>
               <DocumentsPage />
+            </PrivateRoute>
+          }
+        />
+        <Route
+          path="/settings"
+          element={
+            <PrivateRoute>
+              <SettingsPage />
             </PrivateRoute>
           }
         />
