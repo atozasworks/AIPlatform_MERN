@@ -5,6 +5,7 @@ import LoginPage from './pages/LoginPage.jsx';
 import ChatPage from './pages/ChatPage.jsx';
 import PublicChatPage from './pages/PublicChatPage.jsx';
 import SharedChatPage from './pages/SharedChatPage.jsx';
+import DocumentsPage from './pages/DocumentsPage.jsx';
 import Spinner from './components/ui/Spinner.jsx';
 import { clearSsoAttempt, clearManualLogin } from './lib/sso.js';
 import { PwaInstallProvider } from './context/PwaInstallContext.jsx';
@@ -13,6 +14,14 @@ function PublicOnlyRoute({ children }) {
   const status = useAuth((s) => s.status);
   if (status === 'loading') return <FullScreenLoader />;
   if (status === 'authenticated') return <Navigate to="/" replace />;
+  return children;
+}
+
+/** Pages that only exist for a signed-in user (their own data). */
+function PrivateRoute({ children }) {
+  const status = useAuth((s) => s.status);
+  if (status === 'loading') return <FullScreenLoader />;
+  if (status !== 'authenticated') return <Navigate to="/login" replace />;
   return children;
 }
 
@@ -75,6 +84,14 @@ export default function App() {
           }
         />
         <Route path="/share/:token" element={<SharedChatPage />} />
+        <Route
+          path="/documents"
+          element={
+            <PrivateRoute>
+              <DocumentsPage />
+            </PrivateRoute>
+          }
+        />
         <Route path="/" element={<HomeRoute />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

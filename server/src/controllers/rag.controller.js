@@ -1,7 +1,13 @@
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
 import { AppError } from '../utils/AppError.js';
-import { ingestDocument, removeDocument, listDocuments } from '../services/rag/ingest.js';
+import {
+  ingestDocument,
+  removeDocument,
+  renameDocument,
+  listDocuments,
+  getDocumentUsage,
+} from '../services/rag/ingest.js';
 import { extractTextFromUpload } from '../services/rag/extractText.js';
 import { retrieve } from '../services/rag/retriever.js';
 
@@ -13,10 +19,18 @@ import { retrieve } from '../services/rag/retriever.js';
  * is exactly one place to audit for cross-user document leakage.
  */
 
-/** GET /rag/documents — documents this user may retrieve from. */
-export const list = asyncHandler(async (req, res) =>
-  sendSuccess(res, { documents: await listDocuments(req.user, { limit: req.query.limit }) }),
-);
+/**
+ * GET /rag/documents — documents this user may retrieve from.
+ * `?mine=true` returns only the caller's own (the "My documents" page).
+ * `usage` is how much of the caller's own allowance is taken.
+ */
+export const list = asyncHandler(async (req, res) => {
+  const [documents, usage] = await Promise.all([
+    listDocuments(req.user, { limit: req.query.limit, mine: req.query.mine }),
+    getDocumentUsage(req.user),
+  ]);
+  return sendSuccess(res, { documents, usage });
+});
 
 /** POST /rag/documents — index new content. */
 export const create = asyncHandler(async (req, res) => {
@@ -93,6 +107,11 @@ export const upload = asyncHandler(async (req, res) => {
   );
 });
 
+/** PATCH /rag/documents/:id — rename. */
+export const rename = asyncHandler(async (req, res) =>
+  sendSuccess(res, { document: await renameDocument(req.user, req.params.id, req.body.title) }),
+);
+
 /** DELETE /rag/documents/:id */
 export const remove = asyncHandler(async (req, res) =>
   sendSuccess(res, await removeDocument(req.user, req.params.id)),
@@ -134,4 +153,4 @@ export const search = asyncHandler(async (req, res) => {
   });
 });
 
-export default { list, create, upload, remove, search };
+export default { list, create, upload, rename, remove, search };
