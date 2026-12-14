@@ -98,8 +98,10 @@ export function PwaInstallProvider({ children }) {
         // The row that positions the card spans the page, so it must let clicks
         // through (pointer-events-none); only the card itself takes them. It
         // sits under the header rather than at the bottom, where it would lie
-        // on top of the message box and the sidebar's links.
-        <div className="pointer-events-none fixed inset-x-4 top-16 z-50 flex justify-end sm:inset-x-6 sm:top-20">
+        // on top of the message box and the sidebar's links. On narrower
+        // screens the header wraps onto a second row of buttons (Sign in, theme),
+        // so the card starts lower there.
+        <div className="pointer-events-none fixed inset-x-4 top-32 z-50 flex justify-end sm:inset-x-6 lg:top-20">
           <section
             role="dialog"
             aria-modal="false"

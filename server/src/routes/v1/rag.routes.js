@@ -7,7 +7,6 @@ import {
   createDocumentSchema,
   documentIdSchema,
   listDocumentsSchema,
-  renameDocumentSchema,
   searchSchema,
 } from '../../validators/rag.validator.js';
 import * as ragController from '../../controllers/rag.controller.js';
@@ -25,7 +24,6 @@ router.post(
   uploadSingleDocument,
   ragController.upload,
 );
-router.patch('/documents/:id', validate(renameDocumentSchema), ragController.rename);
 router.delete('/documents/:id', validate(documentIdSchema), ragController.remove);
 
 // Retrieval preview: shows exactly what the model would be given.

@@ -261,76 +261,11 @@ export async function removeDocument(user, documentId) {
   return { id: String(doc._id) };
 }
 
-/**
- * Renames a document. The title is copied onto every chunk (it is shown in
- * citations and is part of the keyword index), so the chunks are updated too.
- */
-export async function renameDocument(user, documentId, title) {
-  const doc = await Document.findOne({ _id: documentId, deletedAt: null });
-  if (!doc) throw AppError.notFound('Document not found');
-
-  const isOwner = String(doc.owner) === String(user._id);
-  const isAdmin = user.roles?.includes('admin');
-  if (!isOwner && !isAdmin) throw AppError.forbidden('You cannot rename this document');
-
-  const nextTitle = String(title || '').trim().slice(0, 300);
-  if (!nextTitle) throw AppError.badRequest('Document name is required');
-
-  if (nextTitle !== doc.title) {
-    doc.title = nextTitle;
-    await doc.save();
-    await DocumentChunk.updateMany({ document: doc._id }, { documentTitle: nextTitle });
-    await bumpCorpusVersion();
-  }
-
-  return toListItem(doc, user);
-}
-
-/** How much of the per-user document allowance is in use. */
-export async function getDocumentUsage(user) {
-  // Same filter as the quota check in `ingestDocument`, so the number shown to
-  // the user is the number the limit is enforced against.
-  const used = await Document.countDocuments({
-    owner: user._id,
-    deletedAt: null,
-    status: { $ne: 'failed' },
-  });
-  return { used, limit: env.rag.maxDocumentsPerUser };
-}
-
-function toListItem(d, user) {
-  const owned = String(d.owner) === String(user._id);
-  return {
-    id: String(d._id),
-    title: d.title,
-    sourceType: d.sourceType,
-    sourceUri: d.sourceUri,
-    visibility: d.visibility,
-    verified: d.verified,
-    status: d.status,
-    // Why indexing failed is only the owner's business.
-    error: owned && d.status === 'failed' ? d.error || null : null,
-    chunkCount: d.chunkCount,
-    byteSize: d.byteSize,
-    // false = stored and found by keyword, vectors still to be added.
-    embedded: Boolean(d.embeddingModel),
-    owned,
-    createdAt: d.createdAt,
-    updatedAt: d.updatedAt,
-  };
-}
-
-/**
- * Documents the caller may see: their own, plus shared content.
- * `mine: true` narrows it to the caller's own documents (the library page).
- */
-export async function listDocuments(user, { limit = 50, mine = false } = {}) {
-  const clauses = [{ owner: user._id }];
-  if (!mine) {
-    clauses.push({ visibility: 'public' });
-    if (user.organization) {
-      clauses.push({ visibility: 'organization', organization: user.organization });
-    }
+/** Documents the caller may see: their own, plus shared content. */
+export async function listDocuments(user, { limit = 50 } = {}) {
+  const clauses = [{ owner: user._id }, { visibility: 'public' }];
+  if (user.organization) {
+    clauses.push({ visibility: 'organization', organization: user.organization });
   }
 
   const docs = await Document.find({ deletedAt: null, $or: clauses })
@@ -338,14 +273,19 @@ export async function listDocuments(user, { limit = 50, mine = false } = {}) {
     .limit(Math.min(limit, 200))
     .lean();
 
-  return docs.map((d) => toListItem(d, user));
+  return docs.map((d) => ({
+    id: String(d._id),
+    title: d.title,
+    sourceType: d.sourceType,
+    sourceUri: d.sourceUri,
+    visibility: d.visibility,
+    verified: d.verified,
+    status: d.status,
+    chunkCount: d.chunkCount,
+    byteSize: d.byteSize,
+    owned: String(d.owner) === String(user._id),
+    createdAt: d.createdAt,
+  }));
 }
 
-export default {
-  ingestDocument,
-  removeDocument,
-  renameDocument,
-  listDocuments,
-  getDocumentUsage,
-  hashContent,
-};
+export default { ingestDocument, removeDocument, listDocuments, hashContent };

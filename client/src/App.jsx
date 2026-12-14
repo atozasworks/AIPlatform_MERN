@@ -5,7 +5,6 @@ import LoginPage from './pages/LoginPage.jsx';
 import ChatPage from './pages/ChatPage.jsx';
 import PublicChatPage from './pages/PublicChatPage.jsx';
 import SharedChatPage from './pages/SharedChatPage.jsx';
-import DocumentsPage from './pages/DocumentsPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
 import Spinner from './components/ui/Spinner.jsx';
 import { clearSsoAttempt, clearManualLogin } from './lib/sso.js';
@@ -85,14 +84,6 @@ export default function App() {
           }
         />
         <Route path="/share/:token" element={<SharedChatPage />} />
-        <Route
-          path="/documents"
-          element={
-            <PrivateRoute>
-              <DocumentsPage />
-            </PrivateRoute>
-          }
-        />
         <Route
           path="/settings"
           element={

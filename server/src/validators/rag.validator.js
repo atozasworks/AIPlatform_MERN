@@ -44,21 +44,9 @@ export const documentIdSchema = {
   params: z.object({ id: objectId }),
 };
 
-export const renameDocumentSchema = {
-  params: z.object({ id: objectId }),
-  body: z.object({
-    title: z.string().trim().min(1, 'Document name is required').max(300),
-  }),
-};
-
 export const listDocumentsSchema = {
   query: z.object({
     limit: z.coerce.number().int().min(1).max(200).optional(),
-    // Only the caller's own documents (the "My documents" page).
-    mine: z
-      .enum(['true', 'false'])
-      .transform((value) => value === 'true')
-      .optional(),
   }),
 };
 

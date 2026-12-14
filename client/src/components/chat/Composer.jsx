@@ -10,11 +10,16 @@ import {
   attachmentBlock,
   createImageThumbnail,
 } from '../../lib/attachments.js';
-import {
-  ACCEPTED_UPLOAD_TYPES as ACCEPTED,
-  MAX_UPLOAD_BYTES as MAX_BYTES,
-} from '../../lib/documents.js';
 
+/**
+ * Broad picker list. Final acceptance is decided server-side after text
+ * extraction (PDF / DOCX / Excel / text) or OCR (images). Images are listed so
+ * the picker opens freely in the Pictures/Screenshots folders; the API returns
+ * a clear error for formats it cannot read.
+ */
+const ACCEPTED =
+  '.pdf,.docx,.doc,.xlsx,.xls,.xlsm,.ods,.txt,.md,.markdown,.csv,.tsv,.json,.html,.htm,.log,.xml,.yaml,.yml,.rtf,.js,.ts,.jsx,.tsx,.py,.java,.c,.cpp,.h,.css,.sql,.ini,.conf,.env,.sh,.bat,.ps1,.go,.rs,.php,.rb,.swift,.kt,.tex,.png,.jpg,.jpeg,.webp,.bmp,.svg';
+const MAX_BYTES = 2 * 1024 * 1024; // matches RAG_MAX_UPLOAD_BYTES default
 /** Combined thumbnail size per message; keeps the request under the 1 MB JSON limit. */
 const MAX_THUMBNAILS_CHARS = 720_000;
 
