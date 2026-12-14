@@ -95,12 +95,16 @@ export function PwaInstallProvider({ children }) {
     <PwaInstallContext.Provider value={{ installApp, installed }}>
       {children}
       {!installed && promptOpen && (
-        <div className="fixed inset-x-4 bottom-4 z-50 flex justify-end sm:inset-x-6 sm:bottom-6">
+        // The row that positions the card spans the page, so it must let clicks
+        // through (pointer-events-none); only the card itself takes them. It
+        // sits under the header rather than at the bottom, where it would lie
+        // on top of the message box and the sidebar's links.
+        <div className="pointer-events-none fixed inset-x-4 top-16 z-50 flex justify-end sm:inset-x-6 sm:top-20">
           <section
             role="dialog"
             aria-modal="false"
             aria-labelledby="pwa-install-title"
-            className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+            className="pointer-events-auto w-full max-w-sm rounded-xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
           >
             <h2 id="pwa-install-title" className="text-lg font-semibold">Install AtozAS AI</h2>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
