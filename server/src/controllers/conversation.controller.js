@@ -3,6 +3,7 @@ import { sendSuccess } from '../utils/ApiResponse.js';
 import {
   createConversation,
   listConversations,
+  searchConversations,
   getOwnedConversation,
   getMessages,
   updateConversation,
@@ -27,6 +28,13 @@ export const list = asyncHandler(async (req, res) => {
     meta: { nextCursor: result.nextCursor, hasMore: result.hasMore },
   });
 });
+
+/** GET /conversations/search?q= — the caller's chats whose title or messages contain `q`. */
+export const search = asyncHandler(async (req, res) =>
+  sendSuccess(res, {
+    results: await searchConversations(req.user._id, { q: req.query.q, limit: req.query.limit }),
+  }),
+);
 
 export const getOne = asyncHandler(async (req, res) => {
   const convo = await getOwnedConversation(req.user._id, req.params.id);

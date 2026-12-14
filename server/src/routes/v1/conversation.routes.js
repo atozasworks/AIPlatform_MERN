@@ -6,6 +6,7 @@ import {
   updateConversationSchema,
   conversationIdSchema,
   listConversationsSchema,
+  searchConversationsSchema,
   editMessageSchema,
   messageIdSchema,
   messageFeedbackSchema,
@@ -24,6 +25,8 @@ router.use(requireAuth);
 
 router.post('/', validate(createConversationSchema), conversationController.create);
 router.get('/', validate(listConversationsSchema), conversationController.list);
+// Before '/:id', so 'search' is not read as a conversation id.
+router.get('/search', validate(searchConversationsSchema), conversationController.search);
 router.get('/:id', validate(conversationIdSchema), conversationController.getOne);
 router.get('/:id/messages', validate(conversationIdSchema), conversationController.messages);
 router.post(

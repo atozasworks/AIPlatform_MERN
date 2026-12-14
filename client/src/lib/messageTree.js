@@ -73,3 +73,27 @@ export function buildDisplayPath(allMessages, branchChoices = {}) {
 
   return path;
 }
+
+/**
+ * The version choices that put a given message on screen.
+ *
+ * A chat can hold several versions of a prompt (edits) and of an answer
+ * (regenerations), and only one of each is shown. This walks up from the
+ * message and picks, at every fork, the version on its own line of the chat,
+ * in the same shape `buildDisplayPath` takes. Unknown id → no choices (the
+ * newest versions are shown, as usual).
+ */
+export function choicesForMessage(allMessages, messageId) {
+  const byId = new Map((allMessages || []).map((m) => [String(m.id), m]));
+  const choices = {};
+  let current = byId.get(String(messageId));
+  // A stored chain never loops, but a bound keeps bad data from hanging the page.
+  for (let steps = 0; current && steps < 10000; steps += 1) {
+    if (current.role === 'user') choices[parentKey(current.parentMessage)] = String(current.id);
+    else if (current.role === 'assistant' && current.parentMessage) {
+      choices[String(current.parentMessage)] = String(current.id);
+    }
+    current = current.parentMessage ? byId.get(String(current.parentMessage)) : null;
+  }
+  return choices;
+}

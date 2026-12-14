@@ -8,6 +8,8 @@ import { aiGateway } from './ai/AIGateway.js';
 import { isValidProfile } from './ai/prompts.js';
 import { env } from '../config/env.js';
 import { buildActivePath, selectSharedPath } from './messageTree.js';
+import { getOwnedFolder } from './folder.service.js';
+import { escapeRegExp, makeSnippet, visibleMessageText } from './conversationSearch.js';
 
 // Re-exported: the stream controller imports the path builder from here.
 export { buildActivePath };
@@ -117,16 +119,26 @@ export async function getOwnedConversation(userId, conversationId) {
   return convo;
 }
 
-export async function listConversations(userId, { search, archived, cursor, limit = 25 } = {}) {
+export async function listConversations(
+  userId,
+  { search, archived, folder, cursor, limit = 25 } = {},
+) {
   const query = { user: userId, deletedAt: null };
   if (archived === 'true') query.archived = true;
   else if (archived === 'false') query.archived = { $ne: true };
+  // 'none' = not in any folder (null also matches chats saved before folders
+  // existed, which have no such field); an id = the chats filed in that folder.
+  const inFolder = Boolean(folder) && folder !== 'none';
+  if (folder === 'none') query.folder = null;
+  else if (inFolder) query.folder = String(folder);
   if (search) query.$text = { $search: search };
   // Cursor = lastMessageAt ISO string of the last item from the previous page.
   if (cursor) query.lastMessageAt = { $lt: new Date(cursor) };
 
   const items = await Conversation.find(query)
-    .sort({ pinned: -1, lastMessageAt: -1 })
+    // Inside a folder the order is by date alone, so the date cursor pages it
+    // without skipping or repeating a chat.
+    .sort(inFolder ? { lastMessageAt: -1 } : { pinned: -1, lastMessageAt: -1 })
     .limit(limit + 1)
     .lean();
 
@@ -147,10 +159,107 @@ export async function getMessages(userId, conversationId) {
 
 export async function updateConversation(userId, conversationId, patch) {
   const convo = await getOwnedConversation(userId, conversationId);
+  // A chat can only be filed in a folder of the same user.
+  if (patch.folder) await getOwnedFolder(userId, patch.folder);
   Object.assign(convo, patch);
   if (patch.archived === true) convo.pinned = false;
   await convo.save();
   return convo;
+}
+
+/** How many matching messages are looked at for one search (newest first). */
+const SEARCH_MESSAGE_SCAN = 300;
+
+function toSearchResult(convo, match) {
+  return {
+    id: String(convo._id),
+    title: convo.title,
+    folder: convo.folder || null,
+    archived: Boolean(convo.archived),
+    pinned: Boolean(convo.pinned),
+    lastMessageAt: convo.lastMessageAt,
+    match,
+  };
+}
+
+/**
+ * Finds the user's chats whose title or messages contain `q` (plain text,
+ * case-insensitive, any language).
+ *
+ * Looked at: the titles of all the user's chats, archived ones included, and
+ * the text a person sees in the chat. Left out: deleted chats and messages,
+ * private messages, answers that failed or never finished, and the hidden
+ * text of attached files.
+ *
+ * One result per chat. Chats matched by title come first, then by date.
+ */
+export async function searchConversations(userId, { q, limit = 20 } = {}) {
+  const query = String(q || '').trim();
+  if (query.length < 2) return [];
+  const pattern = new RegExp(escapeRegExp(query), 'i');
+  const FIELDS = 'title folder archived pinned lastMessageAt';
+  const owned = { user: userId, deletedAt: null };
+
+  const [titleHits, messageHits] = await Promise.all([
+    Conversation.find({ ...owned, title: pattern })
+      .sort({ lastMessageAt: -1 })
+      .limit(limit)
+      .select(FIELDS)
+      .lean(),
+    Message.find({
+      ...owned,
+      isPrivate: { $ne: true },
+      role: { $in: ['user', 'assistant'] },
+      status: { $in: ['complete', 'stopped'] },
+      content: pattern,
+    })
+      .sort({ createdAt: -1 })
+      .limit(SEARCH_MESSAGE_SCAN)
+      .select('conversation role content')
+      .maxTimeMS(4000)
+      .lean(),
+  ]);
+
+  // Newest matching message per chat, judged on the text a person can see.
+  const messageMatch = new Map();
+  for (const m of messageHits) {
+    const key = String(m.conversation);
+    if (messageMatch.has(key)) continue;
+    const snippet = makeSnippet(visibleMessageText(m.role, m.content), query);
+    if (!snippet) continue;
+    messageMatch.set(key, { in: 'message', messageId: String(m._id), role: m.role, snippet });
+  }
+
+  const results = new Map();
+  for (const convo of titleHits) {
+    const inMessage = messageMatch.get(String(convo._id));
+    results.set(
+      String(convo._id),
+      toSearchResult(convo, {
+        in: 'title',
+        messageId: inMessage?.messageId || null,
+        role: inMessage?.role || null,
+        snippet: inMessage?.snippet || null,
+      }),
+    );
+  }
+
+  const messageOnly = [...messageMatch.keys()].filter((id) => !results.has(id));
+  if (messageOnly.length) {
+    const convos = await Conversation.find({ ...owned, _id: { $in: messageOnly } })
+      .select(FIELDS)
+      .lean();
+    for (const convo of convos) {
+      results.set(String(convo._id), toSearchResult(convo, messageMatch.get(String(convo._id))));
+    }
+  }
+
+  return [...results.values()]
+    .sort((a, b) => {
+      if ((a.match.in === 'title') !== (b.match.in === 'title')) return a.match.in === 'title' ? -1 : 1;
+      return new Date(b.lastMessageAt || 0) - new Date(a.lastMessageAt || 0);
+    })
+    .slice(0, limit);
 }
 
 export async function softDeleteConversation(userId, conversationId) {

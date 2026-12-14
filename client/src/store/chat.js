@@ -3,11 +3,13 @@ import { api } from '../lib/api.js';
 import { streamChat, resumeStream } from '../lib/stream.js';
 import {
   buildDisplayPath,
+  choicesForMessage,
   getAssistantSiblings,
   getUserSiblings,
   parentKey,
 } from '../lib/messageTree.js';
 import { pickDefaultProfile } from '../lib/settings.js';
+import { mergeConversations } from '../lib/chatFolders.js';
 import { useAuth } from './auth.js';
 
 /**
@@ -60,6 +62,12 @@ export const useChat = create((set, get) => ({
    */
   isStreaming: false,
   showArchived: false,
+  /** The user's chat folders: `{ id, name, count }`, by name. */
+  folders: [],
+  /** Per folder id: `{ loaded, loading, hasMore, nextCursor }` for its chats. */
+  folderState: {},
+  /** A message to scroll to once its chat is on screen (set by search). */
+  focusMessageId: null,
   _stream: null,
 
   _syncPath(allMessages, branchChoices) {
@@ -126,8 +134,106 @@ export const useChat = create((set, get) => ({
     const showArchived = archived !== undefined ? archived : get().showArchived;
     const params = new URLSearchParams({ limit: '50' });
     params.set('archived', showArchived ? 'true' : 'false');
+    // The main list is the chats outside folders; a folder's chats are loaded
+    // when it is opened. The archived view lists every archived chat.
+    if (!showArchived) params.set('folder', 'none');
     const { conversations } = await api.get(`/conversations?${params.toString()}`);
-    set({ conversations, showArchived: Boolean(showArchived) });
+    set((s) => {
+      // Keep the open chat known even when it is not part of this list (it may
+      // be in a folder), so its title and answer mode stay available.
+      const open = s.conversations.find((c) => c.id === s.activeId);
+      const keepOpen = open && !conversations.some((c) => c.id === open.id);
+      return {
+        conversations: keepOpen ? mergeConversations(conversations, [open]) : conversations,
+        showArchived: Boolean(showArchived),
+        // Folder contents are fetched again the next time each is shown.
+        folderState: {},
+      };
+    });
+  },
+
+  async loadFolders() {
+    const { folders } = await api.get('/folders');
+    set({ folders: Array.isArray(folders) ? folders : [] });
+  },
+
+  /** Refreshes folder counts after a chat changed; never fails the caller. */
+  _refreshFolders() {
+    if (!get().folders.length) return;
+    get()
+      .loadFolders()
+      .catch(() => {});
+  },
+
+  /** Loads the chats of one folder (or the next page of them) into the list. */
+  async loadFolderChats(folderId, { more = false } = {}) {
+    const current = get().folderState[folderId] || {};
+    if (current.loading) return;
+    if (more && !current.hasMore) return;
+    const patch = (value) =>
+      set((s) => ({
+        folderState: { ...s.folderState, [folderId]: { ...s.folderState[folderId], ...value } },
+      }));
+
+    patch({ loading: true });
+    try {
+      const params = new URLSearchParams({ limit: '50', archived: 'false', folder: folderId });
+      if (more && current.nextCursor) params.set('cursor', current.nextCursor);
+      const data = await api.get(`/conversations?${params.toString()}`, { withMeta: true });
+      set((s) => ({ conversations: mergeConversations(s.conversations, data.conversations) }));
+      patch({
+        loaded: true,
+        loading: false,
+        failed: false,
+        hasMore: Boolean(data.meta?.hasMore),
+        nextCursor: data.meta?.nextCursor || null,
+      });
+    } catch (err) {
+      patch({ loaded: true, loading: false, failed: true });
+      throw err;
+    }
+  },
+
+  async createFolder(name) {
+    const { folder } = await api.post('/folders', { name });
+    await get().loadFolders();
+    return folder;
+  },
+
+  async renameFolder(id, name) {
+    const { folder } = await api.patch(`/folders/${id}`, { name });
+    await get().loadFolders();
+    return folder;
+  },
+
+  /** Deletes a folder; its chats are kept and go back to the main list. */
+  async deleteFolder(id) {
+    await api.delete(`/folders/${id}`);
+    set((s) => {
+      const { [id]: _gone, ...folderState } = s.folderState;
+      return {
+        folders: s.folders.filter((f) => f.id !== id),
+        folderState,
+        conversations: s.conversations.map((c) => (c.folder === id ? { ...c, folder: null } : c)),
+      };
+    });
+    // Chats of that folder that were never loaded now belong in the main list.
+    if (!get().showArchived) await get().loadConversations();
+  },
+
+  /** Files a chat in a folder, or takes it out of one (`folderId` null). */
+  async moveConversation(id, folderId) {
+    return get().updateConversation(id, { folder: folderId || null });
+  },
+
+  /** Chats whose title or messages contain `q`. Nothing is kept in the store. */
+  async searchChats(q) {
+    const { results } = await api.get(`/conversations/search?q=${encodeURIComponent(q)}`);
+    return Array.isArray(results) ? results : [];
+  },
+
+  clearFocusMessage() {
+    if (get().focusMessageId) set({ focusMessageId: null });
   },
 
   setShowArchived(showArchived) {
@@ -144,6 +250,7 @@ export const useChat = create((set, get) => ({
           ? { activeId: null, allMessages: [], branchChoices: {}, messages: [] }
           : {}),
       }));
+      get()._refreshFolders();
       return conversation;
     }
     set((s) => {
@@ -155,6 +262,7 @@ export const useChat = create((set, get) => ({
         });
       return { conversations };
     });
+    if ('folder' in patch) get()._refreshFolders();
     return conversation;
   },
 
@@ -222,7 +330,11 @@ export const useChat = create((set, get) => ({
     return conversation.id;
   },
 
-  async openConversation(id) {
+  /**
+   * Opens a chat. `focusMessageId` (from search) shows the version of the chat
+   * that message is on and scrolls to it.
+   */
+  async openConversation(id, { focusMessageId = null } = {}) {
     // Leaving the current chat (or opening another) must cancel its job.
     if (get().activeId !== id) {
       await get()._stopActiveGeneration();
@@ -233,11 +345,30 @@ export const useChat = create((set, get) => ({
       allMessages: [],
       branchChoices: {},
       messages: [],
+      focusMessageId: null,
       // Show the mode this chat was last answered in.
       selectedProfile: get()._profileFor(conversation),
     });
+    // A chat reached through search may not be in the loaded list yet (it is
+    // older, archived, or in a folder that was not opened): fetch its details
+    // so its title and answer mode are known like any other chat's.
+    if (!conversation) {
+      api
+        .get(`/conversations/${id}`)
+        .then(({ conversation: found }) => {
+          if (!found) return;
+          set((s) => ({
+            conversations: mergeConversations(s.conversations, [found]),
+            ...(s.activeId === id ? { selectedProfile: get()._profileFor(found) } : {}),
+          }));
+        })
+        .catch(() => {});
+    }
     const { messages } = await api.get(`/conversations/${id}/messages`);
-    if (get().activeId === id) get()._syncPath(messages, {});
+    if (get().activeId !== id) return;
+    const onPath = focusMessageId && messages.some((m) => m.id === focusMessageId);
+    get()._syncPath(messages, onPath ? choicesForMessage(messages, focusMessageId) : {});
+    if (onPath) set({ focusMessageId });
   },
 
   /**
@@ -279,6 +410,7 @@ export const useChat = create((set, get) => ({
         ? { activeId: null, allMessages: [], branchChoices: {}, messages: [] }
         : {}),
     }));
+    get()._refreshFolders();
   },
 
   async shareConversation(id) {

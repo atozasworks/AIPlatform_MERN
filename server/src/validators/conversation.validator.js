@@ -22,7 +22,8 @@ export const updateConversationSchema = {
       title: z.string().trim().max(200).optional(),
       pinned: z.boolean().optional(),
       archived: z.boolean().optional(),
-      folder: z.string().trim().max(120).nullable().optional(),
+      // A folder id of the caller's own (checked in the service), or null for none.
+      folder: objectId.nullable().optional(),
       tags: z.array(z.string().trim().max(40)).max(50).optional(),
       systemPrompt: z.string().max(8000).optional(),
       profile: z.enum(PROFILE_IDS).optional(),
@@ -58,7 +59,16 @@ export const listConversationsSchema = {
   query: z.object({
     search: z.string().trim().max(200).optional(),
     archived: z.enum(['true', 'false']).optional(),
+    // 'none' = chats that are not in any folder; an id = the chats in that folder.
+    folder: z.union([z.literal('none'), objectId]).optional(),
     cursor: z.string().optional(),
     limit: z.coerce.number().int().min(1).max(50).optional(),
+  }),
+};
+
+export const searchConversationsSchema = {
+  query: z.object({
+    q: z.string().trim().min(2, 'Type at least 2 characters').max(100),
+    limit: z.coerce.number().int().min(1).max(30).optional(),
   }),
 };

@@ -7,7 +7,10 @@ const BASE = '/api/v1';
 
 let refreshing = null;
 
-async function request(path, { method = 'GET', body, headers = {}, _retried = false } = {}) {
+async function request(
+  path,
+  { method = 'GET', body, headers = {}, withMeta = false, _retried = false } = {},
+) {
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
   const res = await fetch(`${BASE}${path}`, {
     method,
@@ -22,7 +25,7 @@ async function request(path, { method = 'GET', body, headers = {}, _retried = fa
 
   if (res.status === 401 && !_retried && !path.startsWith('/auth/')) {
     const ok = await tryRefresh();
-    if (ok) return request(path, { method, body, headers, _retried: true });
+    if (ok) return request(path, { method, body, headers, withMeta, _retried: true });
   }
 
   const data = await res.json().catch(() => ({}));
@@ -33,7 +36,8 @@ async function request(path, { method = 'GET', body, headers = {}, _retried = fa
     err.details = data?.error?.details;
     throw err;
   }
-  return data.data;
+  // Paged lists carry `meta` (nextCursor, hasMore) beside the data.
+  return withMeta ? { ...data.data, meta: data.meta || {} } : data.data;
 }
 
 /**
@@ -54,7 +58,7 @@ export function tryRefresh() {
 }
 
 export const api = {
-  get: (path) => request(path),
+  get: (path, { withMeta = false } = {}) => request(path, { withMeta }),
   post: (path, body) => request(path, { method: 'POST', body }),
   patch: (path, body) => request(path, { method: 'PATCH', body }),
   delete: (path) => request(path, { method: 'DELETE' }),
