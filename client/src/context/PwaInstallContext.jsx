@@ -142,7 +142,12 @@ export function PwaInstallProvider({ children }) {
   );
 }
 
-export function InstallAppButton() {
+/**
+ * @param {object} props
+ * @param {boolean} [props.compact]  Only an icon below the `lg` width, for a
+ *   header that also holds other controls.
+ */
+export function InstallAppButton({ compact = false }) {
   const context = useContext(PwaInstallContext);
   if (!context || context.installed) return null;
 
@@ -150,9 +155,29 @@ export function InstallAppButton() {
     <button
       type="button"
       onClick={context.installApp}
-      className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+      aria-label="Install app"
+      title={compact ? 'Install app' : undefined}
+      className={`rounded-lg border border-slate-300 text-sm font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 ${
+        compact
+          ? 'flex h-9 w-9 flex-none items-center justify-center whitespace-nowrap lg:h-auto lg:w-auto lg:px-3 lg:py-1.5'
+          : 'px-3 py-1.5'
+      }`}
     >
-      Install app
+      {compact && (
+        <svg
+          className="h-4 w-4 lg:hidden"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden
+        >
+          <path d="M12 3v12M7 10l5 5 5-5M4 20h16" />
+        </svg>
+      )}
+      <span className={compact ? 'hidden lg:inline' : undefined}>Install app</span>
     </button>
   );
 }

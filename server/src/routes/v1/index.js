@@ -2,6 +2,7 @@ import { Router } from 'express';
 import authRoutes from './auth.routes.js';
 import conversationRoutes from './conversation.routes.js';
 import folderRoutes from './folder.routes.js';
+import promptTemplateRoutes from './promptTemplate.routes.js';
 import aiRoutes from './ai.routes.js';
 import ragRoutes from './rag.routes.js';
 import adminRoutes from './admin.routes.js';
@@ -19,6 +20,7 @@ router.get('/', (_req, res) =>
 router.use('/auth', authRoutes);
 router.use('/conversations', conversationRoutes);
 router.use('/folders', folderRoutes);
+router.use('/prompt-templates', promptTemplateRoutes);
 router.use('/ai', aiRoutes);
 router.use('/rag', ragRoutes);
 router.use('/admin', adminRoutes);

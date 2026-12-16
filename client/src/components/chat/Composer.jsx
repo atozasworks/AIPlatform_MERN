@@ -4,12 +4,14 @@ import { api } from '../../lib/api.js';
 import QueueStatus from './QueueStatus.jsx';
 import ModePicker from './ModePicker.jsx';
 import VoiceInputButton from './VoiceInputButton.jsx';
+import TemplatesModal from './TemplatesModal.jsx';
 import { useVoiceInput } from '../../hooks/useVoiceInput.js';
 import {
   DEFAULT_ATTACHMENT_PROMPT,
   attachmentBlock,
   createImageThumbnail,
 } from '../../lib/attachments.js';
+import { firstBlankRange, insertIntoDraft } from '../../lib/promptTemplates.js';
 
 /**
  * Broad picker list. Final acceptance is decided server-side after text
@@ -37,6 +39,7 @@ export default function Composer() {
   const [attachments, setAttachments] = useState([]);
   const [attachError, setAttachError] = useState(null);
   const [imagePreview, setImagePreview] = useState(null);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
   const isStreaming = useChat((s) => s.isStreaming);
   const sendMessage = useChat((s) => s.sendMessage);
   const stopStreaming = useChat((s) => s.stopStreaming);
@@ -132,6 +135,31 @@ export default function Composer() {
     const el = e.target;
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  };
+
+  const closeTemplates = () => {
+    setTemplatesOpen(false);
+    textareaRef.current?.focus();
+  };
+
+  /** Puts a finished template in the box. The user reads it and sends it. */
+  const insertTemplate = (templateText) => {
+    // Words still on their way from the microphone must not replace it.
+    voice.cancel();
+    const next = insertIntoDraft(text, templateText);
+    setText(next);
+    setTemplatesOpen(false);
+    // Once the new text is in the box: select the first blank that was left
+    // empty, so typing fills it, or go to the end.
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      const offset = next.length - templateText.length;
+      const blank = firstBlankRange(templateText);
+      el.focus();
+      if (blank) el.setSelectionRange(offset + blank[0], offset + blank[1]);
+      else el.setSelectionRange(next.length, next.length);
+    });
   };
 
   const openFilePicker = () => {
@@ -258,6 +286,19 @@ export default function Composer() {
           )}
         </div>
       )}
+      {/* On a phone the box has no room for another button, so it sits above. */}
+      {!text && (
+        <div className="mx-auto mb-1.5 flex max-w-3xl sm:hidden">
+          <button
+            type="button"
+            onClick={() => setTemplatesOpen(true)}
+            className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+          >
+            <TemplatesIcon className="h-3.5 w-3.5" />
+            Templates
+          </button>
+        </div>
+      )}
       <div className="mx-auto flex max-w-3xl items-end gap-2 rounded-3xl border border-slate-200 bg-white p-2 pl-4 shadow-lg shadow-slate-200/50 transition focus-within:border-violet-400 dark:border-slate-700 dark:bg-slate-900 dark:shadow-black/20">
         <input
           ref={fileInputRef}
@@ -287,6 +328,15 @@ export default function Composer() {
             <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
           </svg>
         </button>
+        <button
+          type="button"
+          onClick={() => setTemplatesOpen(true)}
+          title="Prompt templates"
+          aria-label="Prompt templates"
+          className="-ml-1 hidden h-9 w-9 flex-none items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 sm:flex"
+        >
+          <TemplatesIcon className="h-5 w-5" />
+        </button>
         <textarea
           ref={textareaRef}
           value={text}
@@ -307,8 +357,8 @@ export default function Composer() {
           type="button"
           title="Emoji"
           aria-label="Emoji"
-          // Hidden on phones: with the microphone added there is no room left to type.
-          className="hidden h-9 w-9 flex-none sm:flex items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
+          // Hidden on phones and tablets: there the room is needed to type in.
+          className="hidden h-9 w-9 flex-none lg:flex items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
         >
           <svg
             className="h-5 w-5"
@@ -357,6 +407,7 @@ export default function Composer() {
           </button>
         )}
       </div>
+      {templatesOpen && <TemplatesModal onUse={insertTemplate} onClose={closeTemplates} />}
       {imagePreview && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-label="Image preview" onMouseDown={(event) => { if (event.target === event.currentTarget) setImagePreview(null); }}>
           <button type="button" onClick={() => setImagePreview(null)} className="absolute right-4 top-4 flex h-11 w-11 items-center justify-center rounded-full bg-white text-2xl text-slate-800 shadow hover:bg-slate-100" aria-label="Close image preview" title="Close">×</button>
@@ -379,6 +430,26 @@ function PaperclipIcon({ className }) {
       strokeLinejoin="round"
     >
       <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+    </svg>
+  );
+}
+
+/** A page with lines and a corner star: text that is ready to use. */
+function TemplatesIcon({ className }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M12 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7" />
+      <path d="M8 12h5M8 16h8" />
+      <path d="m18 2 1.2 2.8L22 6l-2.8 1.2L18 10l-1.2-2.8L14 6l2.8-1.2Z" />
     </svg>
   );
 }
