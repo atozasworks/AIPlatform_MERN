@@ -38,6 +38,9 @@ export default function Layout() {
           <NavLink to="/" end className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
             Dashboard
           </NavLink>
+          <NavLink to="/ai" className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
+            AI
+          </NavLink>
         </nav>
 
         <div className="nav-section-title">Collections</div>

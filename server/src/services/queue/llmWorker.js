@@ -14,9 +14,9 @@ import { retrieve } from '../rag/retriever.js';
 import { extractCitations, stripInvalidCitations, toClientCitation } from '../rag/citations.js';
 import { Conversation } from '../../models/Conversation.js';
 import { Message } from '../../models/Message.js';
-import { UsageEvent } from '../../models/UsageEvent.js';
 import { getOwnedConversation, getBranchHistory } from '../conversation.service.js';
 import { increment, observe, METRIC, SAMPLE } from '../health/metrics.js';
+import { recordUsage } from '../usage/recordUsage.js';
 import { processGuestJob } from './guestLlmWorker.js';
 
 /**
@@ -148,6 +148,21 @@ async function processJob(job) {
   let assistantMessage = null;
   let text = '';
 
+  /** For an answer that was not completed; the completed one records more. */
+  const recordUnfinished = (status) =>
+    recordUsage({
+      source: 'account',
+      user: data.userId,
+      conversation: data.conversationId,
+      jobId,
+      provider: data.providerId,
+      model: data.model,
+      profile: data.profile,
+      queueWaitMs,
+      totalMs: Date.now() - startedAt,
+      status,
+    });
+
   try {
     // A job that sat too long has almost certainly lost its client.
     if (queueWaitMs > env.limits.queueStaleMs) {
@@ -157,6 +172,7 @@ async function processJob(job) {
         message: 'This request waited too long in the queue and was dropped. Please send it again.',
       });
       await increment(METRIC.GENERATIONS_TIMED_OUT);
+      await recordUnfinished('timed_out');
       return { status: 'timed_out' };
     }
 
@@ -295,6 +311,7 @@ async function processJob(job) {
     assistantMessage.status = 'complete';
     assistantMessage.model = finalModel;
     assistantMessage.provider = provider.id;
+    assistantMessage.profile = profile.id;
     assistantMessage.tokenUsage = usage;
     assistantMessage.citations = citations.map(toClientCitation);
     await assistantMessage.save();
@@ -333,7 +350,8 @@ async function processJob(job) {
       observe(SAMPLE.TOKENS_PER_SECOND, tokensPerSecond),
       observe(SAMPLE.TOTAL_COMPLETION_MS, completedAt - startedAt),
       recordSuccess(),
-      UsageEvent.create({
+      recordUsage({
+        source: 'account',
         user: data.userId,
         conversation: data.conversationId,
         jobId,
@@ -347,7 +365,7 @@ async function processJob(job) {
         totalMs: completedAt - startedAt,
         retrievedChunkCount: retrieval.sources.length,
         status: 'completed',
-      }).catch(() => {}),
+      }),
     ]);
 
     outcome = 'completed';
@@ -362,6 +380,7 @@ async function processJob(job) {
       }
       await publish('cancelled', { reason: 'user_requested', partialLength: text.length });
       await increment(METRIC.GENERATIONS_CANCELLED);
+      await recordUnfinished('cancelled');
       return { status: 'cancelled' };
     }
 
@@ -396,6 +415,7 @@ async function processJob(job) {
     });
 
     await increment(isTimeout ? METRIC.GENERATIONS_TIMED_OUT : METRIC.GENERATIONS_FAILED);
+    await recordUnfinished(outcome);
     return { status: outcome };
   } finally {
     await releaseSlot({

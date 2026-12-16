@@ -239,6 +239,20 @@ after(async () => {
   await closeRedis?.().catch(() => {});
 });
 
+/** The usage record of a job. It is written just after the stream ends. */
+async function usageOf(jobId) {
+  const { UsageEvent } = await import('../../src/models/UsageEvent.js');
+  for (let i = 0; i < 40; i += 1) {
+    const events = await UsageEvent.find({ jobId }).lean();
+    if (events.length) {
+      assert.equal(events.length, 1, 'a job must be recorded once');
+      return events[0];
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`no usage record for ${jobId}`);
+}
+
 async function newConversation() {
   const res = await api('/api/v1/conversations', { method: 'POST', body: JSON.stringify({}) });
   // Read the body once: a template literal in the assertion message would
@@ -302,6 +316,33 @@ test('a full generation streams queued → started → token → completed', asy
   const completed = frames.find((f) => f.event === 'completed');
   assert.equal(completed.data.model, 'qwen3-4b-instruct');
   assert.ok(completed.data.stats.totalMs >= 0);
+
+  const usage = await usageOf(frames.find((f) => f.event === 'meta').data.jobId);
+  assert.equal(usage.status, 'completed');
+  assert.equal(usage.source, 'account');
+  assert.equal(usage.profile, 'balanced');
+  assert.ok(usage.user && usage.completionTokens > 0);
+
+  const { Message } = await import('../../src/models/Message.js');
+  const reply = await Message.findOne({ conversation: conversationId, role: 'assistant' }).lean();
+  assert.equal(reply.profile, 'balanced', 'the reply must remember its answer mode');
+});
+
+test('a guest answer is counted without saying whose it was', async () => {
+  const res = await fetch(`${baseUrl}/api/v1/public/ephemeral/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: 'Hello as a guest', clientMessageId: crypto.randomUUID() }),
+  });
+  assert.equal(res.status, 200);
+  const frames = await readSse(res);
+  assert.ok(frames.some((f) => f.event === 'completed'), 'guest answer did not complete');
+
+  const usage = await usageOf(frames.find((f) => f.event === 'meta').data.jobId);
+  assert.equal(usage.status, 'completed');
+  assert.equal(usage.source, 'guest');
+  assert.equal(usage.user, null);
+  assert.equal(usage.conversation, null);
 });
 
 test('the assistant reply is persisted with the sanitized text', async () => {
@@ -497,6 +538,10 @@ test('stop generation cancels the running job', async () => {
   const { data } = await messagesRes.json();
   const assistant = data.messages.find((m) => m.role === 'assistant');
   assert.equal(assistant.status, 'stopped', 'partial reply was not marked stopped');
+
+  const usage = await usageOf(jobId);
+  assert.equal(usage.status, 'cancelled');
+  assert.equal(usage.source, 'account');
 });
 
 test('per-minute rate limiting returns 429 once the quota is spent', async () => {

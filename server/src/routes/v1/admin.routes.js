@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../../middleware/auth.js';
 import { authLimiter } from '../../middleware/rateLimit.js';
+import { validate } from '../../middleware/validate.js';
+import { aiUsageSchema } from '../../validators/admin.validator.js';
 import * as adminController from '../../controllers/admin.controller.js';
 
 const router = Router();
@@ -25,6 +27,7 @@ router.get('/db/collections/:model/:id', adminController.dbDocument);
 
 // ── Inference platform operations ──
 router.get('/ai/status', adminController.aiStatus);
+router.get('/ai/usage', validate(aiUsageSchema), adminController.aiUsage);
 router.post('/ai/queue/pause', adminController.pauseGenerationQueue);
 router.post('/ai/queue/resume', adminController.resumeGenerationQueue);
 router.post('/ai/queue/clean', adminController.cleanQueue);

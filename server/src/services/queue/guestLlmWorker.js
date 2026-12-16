@@ -14,6 +14,7 @@ import { PublicRoom } from '../../models/PublicRoom.js';
 import { PublicMessage } from '../../models/PublicMessage.js';
 import { getPublicHistoryForModel } from '../publicChat.service.js';
 import { increment, observe, METRIC, SAMPLE } from '../health/metrics.js';
+import { recordUsage } from '../usage/recordUsage.js';
 
 /**
  * Guest (pre-login) generation jobs.
@@ -91,6 +92,19 @@ export async function processGuestJob(job) {
   let assistantMessage = null;
   let text = '';
 
+  /** For an answer that was not completed; the completed one records more. */
+  const recordUnfinished = (status) =>
+    recordUsage({
+      source: 'guest',
+      jobId,
+      provider: data.providerId,
+      model: data.model,
+      profile: data.profile,
+      queueWaitMs,
+      totalMs: Date.now() - startedAt,
+      status,
+    });
+
   try {
     if (queueWaitMs > env.limits.queueStaleMs) {
       outcome = 'timed_out';
@@ -99,6 +113,7 @@ export async function processGuestJob(job) {
         message: 'This request waited too long in the queue and was dropped. Please send it again.',
       });
       await increment(METRIC.GENERATIONS_TIMED_OUT);
+      await recordUnfinished('timed_out');
       return { status: 'timed_out' };
     }
 
@@ -288,6 +303,20 @@ export async function processGuestJob(job) {
       observe(SAMPLE.TOKENS_PER_SECOND, tokensPerSecond),
       observe(SAMPLE.TOTAL_COMPLETION_MS, completedAt - startedAt),
       recordSuccess(),
+      recordUsage({
+        source: 'guest',
+        jobId,
+        provider: provider.id,
+        model: finalModel,
+        profile: profile.id,
+        promptTokens: usage.prompt || budgeted.promptTokens,
+        completionTokens: usage.completion || tokenCount,
+        queueWaitMs,
+        timeToFirstTokenMs: firstTokenAt ? firstTokenAt - startedAt : null,
+        totalMs: completedAt - startedAt,
+        retrievedChunkCount: webSources.length,
+        status: 'completed',
+      }),
     ]);
 
     outcome = 'completed';
@@ -302,6 +331,7 @@ export async function processGuestJob(job) {
       }
       await publish('cancelled', { reason: 'user_requested', partialLength: text.length });
       await increment(METRIC.GENERATIONS_CANCELLED);
+      await recordUnfinished('cancelled');
       return { status: 'cancelled' };
     }
 
@@ -333,6 +363,7 @@ export async function processGuestJob(job) {
     });
 
     await increment(isTimeout ? METRIC.GENERATIONS_TIMED_OUT : METRIC.GENERATIONS_FAILED);
+    await recordUnfinished(outcome);
     return { status: outcome };
   } finally {
     await releaseSlot({
