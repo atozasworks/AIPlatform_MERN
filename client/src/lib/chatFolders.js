@@ -50,6 +50,8 @@ export function groupConversations(
   const visible = (Array.isArray(conversations) ? conversations : []).filter((c) => {
     if (!c) return false;
     if (Boolean(c.archived) !== Boolean(showArchived)) return false;
+    // A temporary chat is never listed, whatever else is true of it.
+    if (c.temporary) return false;
     if (c.id !== activeId && String(c.title || '').trim() === 'New chat') return false;
     return !q || String(c.title || '').toLowerCase().includes(q);
   });

@@ -13,6 +13,8 @@ import { InstallAppButton } from '../../context/PwaInstallContext.jsx';
 export default function ChatHeader({ onToggleSidebar }) {
   const user = useAuth((s) => s.user);
   const webRetrieval = useChat((s) => s.webRetrieval);
+  const temporary = useChat((s) => s.temporary);
+  const setTemporary = useChat((s) => s.setTemporary);
   const initial = user?.name?.[0]?.toUpperCase() || 'U';
 
   return (
@@ -53,6 +55,27 @@ export default function ChatHeader({ onToggleSidebar }) {
       </div>
 
       <div className="ml-auto flex items-center gap-3">
+        <button
+          type="button"
+          onClick={() => setTemporary(!temporary)}
+          aria-pressed={temporary}
+          aria-label="Temporary chat"
+          title={
+            temporary
+              ? 'Temporary chat is on: this chat is not saved. Click to end it.'
+              : 'Temporary chat: a chat that is not saved to your history'
+          }
+          // A phone's header has no room for it: there the same switch sits
+          // beside "New chat" in the sidebar.
+          className={`hidden h-9 flex-none items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition sm:flex ${
+            temporary
+              ? 'border-slate-800 bg-slate-800 text-white hover:bg-slate-700 dark:border-slate-200 dark:bg-slate-200 dark:text-slate-900 dark:hover:bg-white'
+              : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+          }`}
+        >
+          <TemporaryIcon className="h-4 w-4 flex-none" />
+          <span className="hidden lg:inline">Temporary</span>
+        </button>
         <InstallAppButton />
         <ThemeToggle />
         <div
@@ -63,5 +86,24 @@ export default function ChatHeader({ onToggleSidebar }) {
         </div>
       </div>
     </header>
+  );
+}
+
+/** A speech bubble drawn with a broken line: a chat that does not last. */
+export function TemporaryIcon(props) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeDasharray="3.2 3.2"
+      aria-hidden
+      {...props}
+    >
+      <path d="M21 11.5a8.5 8.5 0 0 1-12.6 7.4L3 20l1.2-5A8.5 8.5 0 1 1 21 11.5z" />
+    </svg>
   );
 }

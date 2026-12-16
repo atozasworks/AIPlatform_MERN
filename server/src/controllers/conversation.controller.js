@@ -8,6 +8,7 @@ import {
   getMessages,
   updateConversation,
   softDeleteConversation,
+  purgeStaleTemporaryChats,
   enableConversationShare,
   disableConversationShare,
   prepareMessageEdit,
@@ -24,6 +25,13 @@ export const create = asyncHandler(async (req, res) => {
 
 export const list = asyncHandler(async (req, res) => {
   const result = await listConversations(req.user._id, req.query);
+  // Opening the chat list is a good moment to clear out this user's abandoned
+  // temporary chats. It never delays or fails the list itself.
+  if (!req.query.cursor && (!req.query.folder || req.query.folder === 'none')) {
+    purgeStaleTemporaryChats({ userId: req.user._id }).catch((err) =>
+      logger.warn({ err }, 'Could not clear stale temporary chats'),
+    );
+  }
   return sendSuccess(res, { conversations: result.items }, {
     meta: { nextCursor: result.nextCursor, hasMore: result.hasMore },
   });

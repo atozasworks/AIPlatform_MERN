@@ -10,6 +10,11 @@ import {
 } from '../lib/messageTree.js';
 import { pickDefaultProfile } from '../lib/settings.js';
 import { mergeConversations } from '../lib/chatFolders.js';
+import {
+  forgetTemporaryChat,
+  leftoverTemporaryChat,
+  rememberTemporaryChat,
+} from '../lib/temporaryChat.js';
 import { useAuth } from './auth.js';
 
 /**
@@ -68,6 +73,13 @@ export const useChat = create((set, get) => ({
   folderState: {},
   /** A message to scroll to once its chat is on screen (set by search). */
   focusMessageId: null,
+  /**
+   * True while the chat on screen is a temporary one: not listed, not
+   * searchable, erased when the user leaves it. `temporaryId` is its id on the
+   * server once the first message was sent (it is never in `conversations`).
+   */
+  temporary: false,
+  temporaryId: null,
   _stream: null,
 
   _syncPath(allMessages, branchChoices) {
@@ -290,6 +302,8 @@ export const useChat = create((set, get) => ({
    */
   async newConversation() {
     await get()._stopActiveGeneration();
+    // "New chat" always starts a normal chat; a temporary one ends here.
+    get()._discardTemporary();
     set({
       activeId: null,
       allMessages: [],
@@ -299,6 +313,77 @@ export const useChat = create((set, get) => ({
       selectedProfile: get().defaultProfile,
     });
     return null;
+  },
+
+  /**
+   * Leaves temporary mode and erases the temporary chat on the server, if one
+   * was started. The request is not awaited by callers that are navigating:
+   * the server also clears out any temporary chat that was left behind.
+   */
+  _discardTemporary() {
+    const id = get().temporaryId;
+    if (get().temporary || id) set({ temporary: false, temporaryId: null });
+    if (!id) return Promise.resolve();
+    forgetTemporaryChat(sessionStorage, id);
+    sessionStorage.removeItem(`atozas:job:${id}`);
+    return api.delete(`/conversations/${id}`).catch(() => {});
+  },
+
+  /**
+   * Turns temporary chat on or off. Either way the user gets a blank chat: a
+   * saved chat is never turned into a temporary one, or the other way round.
+   */
+  async setTemporary(on) {
+    const want = Boolean(on);
+    if (want === get().temporary) return;
+    // A blank chat with nothing sent yet only needs the switch flipped.
+    const blank = !get().activeId && get().allMessages.length === 0;
+    if (!blank) await get().newConversation();
+    set({ temporary: want });
+  },
+
+  /** Erases the temporary chat and waits for it, e.g. before signing out. */
+  async endTemporaryChat() {
+    if (!get().temporary && !get().temporaryId) return;
+    await get()._stopActiveGeneration();
+    const erased = get()._discardTemporary();
+    set({ activeId: null, allMessages: [], branchChoices: {}, messages: [] });
+    await erased;
+  },
+
+  /**
+   * Erases a temporary chat that an earlier load of this tab left behind (the
+   * page was reloaded or closed before it could be erased).
+   */
+  clearLeftoverTemporaryChat() {
+    const id = leftoverTemporaryChat(sessionStorage);
+    if (!id || id === get().temporaryId) return;
+    forgetTemporaryChat(sessionStorage, id);
+    api.delete(`/conversations/${id}`).catch(() => {});
+  },
+
+  /** The page is closing: ask the server to erase the temporary chat now. */
+  eraseTemporaryOnExit() {
+    const id = get().temporaryId;
+    if (id) api.deleteOnExit(`/conversations/${id}`);
+  },
+
+  /**
+   * The browser brought this page back from its back/forward cache after
+   * `eraseTemporaryOnExit` ran: the chat on screen no longer exists.
+   */
+  dropErasedTemporaryChat() {
+    const id = get().temporaryId;
+    if (!id) return;
+    forgetTemporaryChat(sessionStorage, id);
+    sessionStorage.removeItem(`atozas:job:${id}`);
+    get()._endGeneration();
+    set({
+      temporaryId: null,
+      ...(get().activeId === id
+        ? { activeId: null, allMessages: [], branchChoices: {}, messages: [] }
+        : {}),
+    });
   },
 
   /**
@@ -318,11 +403,19 @@ export const useChat = create((set, get) => ({
     let activeId = get().activeId;
     if (activeId) return activeId;
 
+    const temporary = get().temporary;
     const { conversation } = await api.post('/conversations', {
       provider: get().selectedProvider,
       model: get().selectedModel || undefined,
       profile: get().selectedProfile,
+      ...(temporary ? { temporary: true } : {}),
     });
+    if (temporary) {
+      // Kept out of `conversations`, so the sidebar never shows it.
+      rememberTemporaryChat(sessionStorage, conversation.id);
+      set({ activeId: conversation.id, temporaryId: conversation.id });
+      return conversation.id;
+    }
     set((s) => ({
       conversations: [conversation, ...s.conversations.filter((c) => c.id !== conversation.id)],
       activeId: conversation.id,
@@ -338,6 +431,8 @@ export const useChat = create((set, get) => ({
     // Leaving the current chat (or opening another) must cancel its job.
     if (get().activeId !== id) {
       await get()._stopActiveGeneration();
+      // Opening a saved chat ends a temporary one.
+      get()._discardTemporary();
     }
     const conversation = get().conversations.find((c) => c.id === id);
     set({

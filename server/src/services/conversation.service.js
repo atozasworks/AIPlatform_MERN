@@ -14,6 +14,23 @@ import { escapeRegExp, makeSnippet, visibleMessageText } from './conversationSea
 // Re-exported: the stream controller imports the path builder from here.
 export { buildActivePath };
 
+/**
+ * Temporary chats are kept only while they are in use: they are left out of
+ * the chat list and of search, cannot be pinned, archived, filed, shared or
+ * marked private, and are erased for good (not soft-deleted) when the user
+ * leaves them. One that was left behind, say by a closed browser, is erased
+ * once it has been idle this long.
+ */
+export const TEMPORARY_CHAT_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Matches the chats that are kept: all but the temporary ones. */
+const KEPT = { temporary: { $ne: true } };
+
+function refuseForTemporary(conversation, action) {
+  if (!conversation.temporary) return;
+  throw new AppError(400, `A temporary chat cannot be ${action}.`, { code: 'TEMPORARY_CHAT' });
+}
+
 // Unambiguous alphabet (no 0/O/1/I) for a human-copyable, unique private code.
 const generatePrivateCode = customAlphabet('ABCDEFGHJKLMNPQRSTUVWXYZ23456789', 12);
 
@@ -123,7 +140,7 @@ export async function listConversations(
   userId,
   { search, archived, folder, cursor, limit = 25 } = {},
 ) {
-  const query = { user: userId, deletedAt: null };
+  const query = { user: userId, deletedAt: null, ...KEPT };
   if (archived === 'true') query.archived = true;
   else if (archived === 'false') query.archived = { $ne: true };
   // 'none' = not in any folder (null also matches chats saved before folders
@@ -159,6 +176,9 @@ export async function getMessages(userId, conversationId) {
 
 export async function updateConversation(userId, conversationId, patch) {
   const convo = await getOwnedConversation(userId, conversationId);
+  if (['pinned', 'archived', 'folder', 'tags'].some((key) => key in patch)) {
+    refuseForTemporary(convo, 'pinned, archived, tagged or put in a folder');
+  }
   // A chat can only be filed in a folder of the same user.
   if (patch.folder) await getOwnedFolder(userId, patch.folder);
   Object.assign(convo, patch);
@@ -187,7 +207,8 @@ function toSearchResult(convo, match) {
  * case-insensitive, any language).
  *
  * Looked at: the titles of all the user's chats, archived ones included, and
- * the text a person sees in the chat. Left out: deleted chats and messages,
+ * the text a person sees in the chat. Left out: temporary chats, deleted chats
+ * and messages,
  * private messages, answers that failed or never finished, and the hidden
  * text of attached files.
  *
@@ -201,7 +222,7 @@ export async function searchConversations(userId, { q, limit = 20 } = {}) {
   const owned = { user: userId, deletedAt: null };
 
   const [titleHits, messageHits] = await Promise.all([
-    Conversation.find({ ...owned, title: pattern })
+    Conversation.find({ ...owned, ...KEPT, title: pattern })
       .sort({ lastMessageAt: -1 })
       .limit(limit)
       .select(FIELDS)
@@ -246,7 +267,7 @@ export async function searchConversations(userId, { q, limit = 20 } = {}) {
 
   const messageOnly = [...messageMatch.keys()].filter((id) => !results.has(id));
   if (messageOnly.length) {
-    const convos = await Conversation.find({ ...owned, _id: { $in: messageOnly } })
+    const convos = await Conversation.find({ ...owned, ...KEPT, _id: { $in: messageOnly } })
       .select(FIELDS)
       .lean();
     for (const convo of convos) {
@@ -262,8 +283,16 @@ export async function searchConversations(userId, { q, limit = 20 } = {}) {
     .slice(0, limit);
 }
 
+/**
+ * Deletes a chat. A saved chat is soft-deleted, as before. A temporary chat was
+ * never meant to be kept, so it and its messages are erased for good.
+ */
 export async function softDeleteConversation(userId, conversationId) {
   const convo = await getOwnedConversation(userId, conversationId);
+  if (convo.temporary) {
+    await eraseConversations([convo._id]);
+    return convo;
+  }
   convo.deletedAt = new Date();
   await convo.save();
   await Message.updateMany(
@@ -273,9 +302,42 @@ export async function softDeleteConversation(userId, conversationId) {
   return convo;
 }
 
+/** Removes chats and all their messages from the database. Not undoable. */
+async function eraseConversations(ids) {
+  if (!ids.length) return 0;
+  await Message.deleteMany({ conversation: { $in: ids } });
+  const { deletedCount } = await Conversation.deleteMany({ _id: { $in: ids }, temporary: true });
+  return deletedCount || 0;
+}
+
+/**
+ * Erases temporary chats that were left behind (a closed browser, a lost
+ * connection) and have been idle for `olderThanMs`. With `userId`, only that
+ * user's. Chats that are not temporary are never touched.
+ *
+ * @returns {Promise<number>} how many chats were erased
+ */
+export async function purgeStaleTemporaryChats({
+  userId = null,
+  olderThanMs = TEMPORARY_CHAT_TTL_MS,
+  now = Date.now(),
+  limit = 500,
+} = {}) {
+  const stale = await Conversation.find({
+    temporary: true,
+    lastMessageAt: { $lt: new Date(now - olderThanMs) },
+    ...(userId ? { user: userId } : {}),
+  })
+    .select('_id')
+    .limit(limit)
+    .lean();
+  return eraseConversations(stale.map((c) => c._id));
+}
+
 /** Creates (or returns) a read-only share token for an owned conversation. */
 export async function enableConversationShare(userId, conversationId) {
   const convo = await getOwnedConversation(userId, conversationId);
+  refuseForTemporary(convo, 'shared');
   if (!convo.shareToken) {
     convo.shareToken = crypto.randomBytes(24).toString('hex');
     await convo.save();
@@ -426,7 +488,8 @@ async function reserveUniquePrivateCode(attempts = 5) {
  * gate — the message remains readable to its owner.
  */
 export async function setMessagePrivate(userId, conversationId, messageId) {
-  await getOwnedConversation(userId, conversationId);
+  // The private code is emailed as a lasting receipt; a temporary chat is not kept.
+  refuseForTemporary(await getOwnedConversation(userId, conversationId), 'marked private');
 
   const message = await Message.findOne({
     _id: messageId,

@@ -8,6 +8,7 @@ import ShareLinkModal from '../ui/ShareLinkModal.jsx';
 import ExportChatModal from './ExportChatModal.jsx';
 import ChatSearchResults from './ChatSearchResults.jsx';
 import { FolderIcon, FolderNameModal, MoveToFolderModal } from './FolderModals.jsx';
+import { TemporaryIcon } from './ChatHeader.jsx';
 import { MIN_SEARCH_LENGTH, groupConversations, readOpenFolders } from '../../lib/chatFolders.js';
 
 /** Which folders are open is remembered on this device. */
@@ -35,6 +36,9 @@ export default function Sidebar({ open, onClose, onCollapse }) {
   const deleteFolder = useChat((s) => s.deleteFolder);
   const moveConversation = useChat((s) => s.moveConversation);
   const searchChats = useChat((s) => s.searchChats);
+  const endTemporaryChat = useChat((s) => s.endTemporaryChat);
+  const temporary = useChat((s) => s.temporary);
+  const setTemporary = useChat((s) => s.setTemporary);
   const user = useAuth((s) => s.user);
   const logout = useAuth((s) => s.logout);
 
@@ -159,6 +163,11 @@ export default function Sidebar({ open, onClose, onCollapse }) {
     closeIfMobile();
   };
 
+  const handleTemporary = async () => {
+    await setTemporary(!temporary);
+    closeIfMobile();
+  };
+
   const handleOpen = (id) => {
     openConversation(id);
     closeIfMobile();
@@ -259,8 +268,10 @@ export default function Sidebar({ open, onClose, onCollapse }) {
     await deleteConversation(c.id);
   };
 
-  const confirmLogout = () => {
+  const confirmLogout = async () => {
     setLogoutOpen(false);
+    // Erased while the session can still authorise it.
+    await endTemporaryChat().catch(() => {});
     logout();
   };
 
@@ -517,12 +528,31 @@ export default function Sidebar({ open, onClose, onCollapse }) {
           </button>
         </div>
 
-        <div className="px-3 pb-2">
+        <div className="flex gap-2 px-3 pb-2">
           <button
             onClick={handleNew}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 px-3 py-2.5 text-sm font-semibold text-white shadow-md shadow-violet-500/20 transition hover:from-blue-700 hover:to-violet-700"
+            className="flex min-w-0 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 px-3 py-2.5 text-sm font-semibold text-white shadow-md shadow-violet-500/20 transition hover:from-blue-700 hover:to-violet-700"
           >
             <span className="text-lg leading-none">+</span> New chat
+          </button>
+          {/* On a phone the header has no room for this switch, so it is here. */}
+          <button
+            type="button"
+            onClick={handleTemporary}
+            aria-pressed={temporary}
+            aria-label="Temporary chat"
+            title={
+              temporary
+                ? 'Temporary chat is on: this chat is not saved. Tap to end it.'
+                : 'Temporary chat: a chat that is not saved to your history'
+            }
+            className={`flex w-11 flex-none items-center justify-center rounded-xl border transition sm:hidden ${
+              temporary
+                ? 'border-slate-800 bg-slate-800 text-white dark:border-slate-200 dark:bg-slate-200 dark:text-slate-900'
+                : 'border-slate-200 bg-white text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+            }`}
+          >
+            <TemporaryIcon className="h-5 w-5" />
           </button>
         </div>
 

@@ -2,6 +2,7 @@ import { connectDatabase, disconnectDatabase } from './config/db.js';
 import { closeRedis } from './config/redis.js';
 import { startLlmWorker, stopLlmWorker } from './services/queue/llmWorker.js';
 import { cleanStaleJobs, closeQueue } from './services/queue/llmQueue.js';
+import { purgeStaleTemporaryChats } from './services/conversation.service.js';
 import { aiGateway } from './services/ai/AIGateway.js';
 import { resolveEnabledChatModelIds } from './services/ai/modelRegistry.js';
 import { env } from './config/env.js';
@@ -17,6 +18,8 @@ import { logger } from './config/logger.js';
  */
 
 const STALE_SWEEP_MS = 60_000;
+/** How often abandoned temporary chats are erased. */
+const TEMPORARY_CHAT_SWEEP_MS = 60 * 60_000;
 
 async function start() {
   await connectDatabase();
@@ -39,6 +42,15 @@ async function start() {
   }, STALE_SWEEP_MS);
   sweeper.unref();
 
+  // Temporary chats whose browser was closed without leaving them properly.
+  const sweepTemporaryChats = () =>
+    purgeStaleTemporaryChats()
+      .then((erased) => erased && logger.info({ erased }, 'Erased abandoned temporary chats'))
+      .catch((err) => logger.error({ err }, 'Temporary chat sweep failed'));
+  sweepTemporaryChats();
+  const temporarySweeper = setInterval(sweepTemporaryChats, TEMPORARY_CHAT_SWEEP_MS);
+  temporarySweeper.unref();
+
   logger.info(
     {
       concurrency: env.limits.workerConcurrency,
@@ -56,6 +68,7 @@ async function start() {
     logger.info(`${signal} received, draining worker...`);
 
     clearInterval(sweeper);
+    clearInterval(temporarySweeper);
     // Waits for in-flight generations so a deploy never truncates an answer.
     await stopLlmWorker().catch((err) => logger.error({ err }, 'Worker shutdown error'));
     await closeQueue().catch(() => {});

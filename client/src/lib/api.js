@@ -62,6 +62,19 @@ export const api = {
   post: (path, body) => request(path, { method: 'POST', body }),
   patch: (path, body) => request(path, { method: 'PATCH', body }),
   delete: (path) => request(path, { method: 'DELETE' }),
+  /**
+   * A DELETE that still goes out while the page is closing. Nothing can be
+   * awaited at that point, so there is no result and no retry.
+   */
+  deleteOnExit(path) {
+    try {
+      fetch(`${BASE}${path}`, { method: 'DELETE', credentials: 'include', keepalive: true }).catch(
+        () => {},
+      );
+    } catch {
+      /* the page is going away; the server clears up later */
+    }
+  },
   /** Multipart upload (FormData). Do not set Content-Type manually. */
   upload: (path, formData) => request(path, { method: 'POST', body: formData }),
 };

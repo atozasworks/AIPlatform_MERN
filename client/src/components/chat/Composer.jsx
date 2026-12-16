@@ -56,6 +56,18 @@ export default function Composer() {
     if (text) el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [text]);
 
+  // Files waiting to be sent do not cross between a saved chat and a
+  // temporary one: a file attached for one would otherwise be kept (or not
+  // kept) by the rules of the other. Typed text stays.
+  const temporary = useChat((s) => s.temporary);
+  useEffect(() => {
+    setAttachments((prev) => {
+      prev.forEach((a) => a.previewUrl && URL.revokeObjectURL(a.previewUrl));
+      return prev.length ? [] : prev;
+    });
+    setAttachError(null);
+  }, [temporary]);
+
   const uploading = attachments.some((a) => a.status === 'uploading');
   const readyAttachments = attachments.filter((a) => a.status === 'ready');
 
@@ -158,6 +170,12 @@ export default function Composer() {
           api.upload('/rag/documents/upload', form),
           isImage ? createImageThumbnail(file) : Promise.resolve(null),
         ]);
+        // In a temporary chat the file is not kept in the user's documents
+        // either: its text is already here for this message. A file that was
+        // in their documents before (`reused`) is left alone.
+        if (useChat.getState().temporary && document?.id && !reused) {
+          api.delete(`/rag/documents/${document.id}`).catch(() => {});
+        }
         if (!String(content || '').trim()) {
           throw new Error('No readable text was found in this file.');
         }

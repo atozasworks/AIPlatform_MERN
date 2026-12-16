@@ -42,7 +42,10 @@ export default function MessageBubble({ message }) {
   // An optimistic row has no server id yet, so it can be neither edited nor
   // addressed by the private-code endpoint until the real id arrives.
   const isTemp = String(message.id).startsWith('tmp-');
-  const canMarkPrivate = !isTemp && !message.isPrivate && message.status !== 'streaming';
+  // A private code is a lasting receipt; a temporary chat is not kept at all.
+  const temporaryChat = useChat((s) => s.temporary);
+  const canMarkPrivate =
+    !isTemp && !temporaryChat && !message.isPrivate && message.status !== 'streaming';
 
   const copy = async () => {
     await navigator.clipboard.writeText(display.text);
