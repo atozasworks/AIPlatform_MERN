@@ -385,11 +385,27 @@ function createAtozasPlans(options = {}) {
    * know the user and your app does not set req.user globally: plans.router(optionalAuth).
    */
   function router(...middleware) {
-    // eslint-disable-next-line global-require
-    const express = require('express');
-    const r = express.Router();
-    r.get('/me', ...middleware, meHandler);
-    return r;
+    // A plain middleware, so the kit needs no package: it answers GET <mount>/me and passes the rest on.
+    const chain = [...middleware, meHandler];
+    return function atozasPlansRouter(req, res, next) {
+      const at = String(req.path || req.url || '').split('?')[0].replace(/\/+$/, '');
+      if (req.method !== 'GET' || at !== '/me') return next();
+      let i = 0;
+      const step = (err) => {
+        if (err) return next(err);
+        const fn = chain[i];
+        i += 1;
+        if (!fn) return next();
+        try {
+          const out = fn(req, res, step);
+          if (out && typeof out.catch === 'function') out.catch(next);
+        } catch (e) {
+          next(e);
+        }
+        return undefined;
+      };
+      return step();
+    };
   }
 
   return {
