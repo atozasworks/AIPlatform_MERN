@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useChat } from '../../store/chat.js';
 import { useAuth } from '../../store/auth.js';
 import { relativeTime } from '../../lib/time.js';
+import { PLANS_URL, planLabel } from '../../lib/plan.js';
 import ConfirmModal from '../ui/ConfirmModal.jsx';
 import ShareLinkModal from '../ui/ShareLinkModal.jsx';
 
-export default function Sidebar({ open, onClose, onCollapse }) {
+export default function Sidebar({ open, onClose, onCollapse, plan }) {
   const conversations = useChat((s) => s.conversations);
   const activeId = useChat((s) => s.activeId);
   const showArchived = useChat((s) => s.showArchived);
@@ -93,12 +95,20 @@ export default function Sidebar({ open, onClose, onCollapse }) {
 
   const handlePin = async (c) => {
     setMenuId(null);
-    await updateConversation(c.id, { pinned: !c.pinned });
+    try {
+      await updateConversation(c.id, { pinned: !c.pinned });
+    } catch {
+      /* not pinned; a plan limit opens the upgrade dialog by itself */
+    }
   };
 
   const handleArchive = async (c) => {
     setMenuId(null);
-    await updateConversation(c.id, { archived: !showArchived });
+    try {
+      await updateConversation(c.id, { archived: !showArchived });
+    } catch {
+      /* not archived; a plan lock opens the upgrade dialog by itself */
+    }
   };
 
   const handleShare = async (c) => {
@@ -124,6 +134,9 @@ export default function Sidebar({ open, onClose, onCollapse }) {
   };
 
   const initial = user?.name?.[0]?.toUpperCase() || 'U';
+
+  // ATOZAS plan: only a hint here. The server decides and answers 402 when a plan lacks it.
+  const archiveLocked = Boolean(plan?.locked('archive_chats'));
 
   const renderConversationRow = (c, { pinnedSection = false } = {}) => (
     <li key={c.id} className="relative">
@@ -203,6 +216,11 @@ export default function Sidebar({ open, onClose, onCollapse }) {
           <MenuBtn onClick={() => startRename(c)}>Rename</MenuBtn>
           <MenuBtn onClick={() => handleArchive(c)}>
             {showArchived ? 'Unarchive' : 'Archive'}
+            {!showArchived && archiveLocked && (
+              <span className="ml-auto text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                Upgrade
+              </span>
+            )}
           </MenuBtn>
           <MenuBtn onClick={() => handleShare(c)}>Share</MenuBtn>
           <MenuBtn danger onClick={() => handleDelete(c)}>
@@ -327,6 +345,18 @@ export default function Sidebar({ open, onClose, onCollapse }) {
         </nav>
 
         <div className="border-t border-slate-200 p-3 dark:border-slate-800">
+          <Link
+            to={PLANS_URL}
+            className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs transition hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+            title="See the plans for AtozAS AI"
+          >
+            <span className="truncate font-medium text-slate-600 dark:text-slate-300">
+              {plan?.me ? `${planLabel(plan)} plan` : 'Plans'}
+            </span>
+            <span className="flex-none font-semibold text-violet-600 dark:text-violet-400">
+              {plan?.paid ? 'Manage' : 'Upgrade'}
+            </span>
+          </Link>
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-gradient-to-br from-blue-600 to-violet-600 text-sm font-semibold text-white">
               {initial}

@@ -7,6 +7,7 @@ import MessageList from '../components/chat/MessageList.jsx';
 import Composer from '../components/chat/Composer.jsx';
 import EmptyState from '../components/chat/EmptyState.jsx';
 import { isFirstTimeUser, markWelcomeSeen } from '../lib/promptSuggestions.js';
+import { usePlan } from '../lib/plan.js';
 
 export default function ChatPage() {
   const loadConversations = useChat((s) => s.loadConversations);
@@ -16,6 +17,9 @@ export default function ChatPage() {
   const conversations = useChat((s) => s.conversations);
   const user = useAuth((s) => s.user);
   const resumeActiveGeneration = useChat((s) => s.resumeActiveGeneration);
+  const isStreaming = useChat((s) => s.isStreaming);
+  // ATOZAS plan of the signed-in person: shown in the sidebar and under the composer.
+  const plan = usePlan();
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)').matches : true,
   );
@@ -38,6 +42,13 @@ export default function ChatPage() {
     if (activeId) resumeActiveGeneration(activeId);
   }, [activeId, resumeActiveGeneration]);
 
+  // Each answer uses one of the plan's messages for today: read the count again
+  // when a generation ends (only while ATOZAS enforces plans; otherwise nothing is shown).
+  useEffect(() => {
+    if (!isStreaming && plan.enforce) plan.refresh(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isStreaming]);
+
   // First message leaves the welcome state permanently for this account.
   useEffect(() => {
     if (userId && messages.length > 0) markWelcomeSeen(userId);
@@ -55,6 +66,7 @@ export default function ChatPage() {
       )}
 
       <Sidebar
+        plan={plan}
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
         onCollapse={() => setSidebarOpen(false)}
@@ -77,13 +89,13 @@ export default function ChatPage() {
                 variant={firstTime ? 'first' : 'returning'}
               />
               <div className="w-full max-w-3xl">
-                <Composer />
+                <Composer plan={plan} />
               </div>
             </div>
           ) : (
             <>
               <MessageList />
-              <Composer />
+              <Composer plan={plan} />
             </>
           )}
           <p className="sticky bottom-0 z-20 shrink-0 bg-slate-50/95 px-4 py-2 text-center text-xs text-slate-400 backdrop-blur dark:bg-slate-950/95">

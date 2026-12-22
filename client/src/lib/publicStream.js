@@ -25,9 +25,10 @@ function createStreamer(startUrl, cancelUrlForJob) {
 
         if (!res.ok || !res.body) {
           const data = await res.json().catch(() => ({}));
-          const err = new Error(data?.error?.message || `Stream failed (${res.status})`);
+          // An ATOZAS plan refusal (402) carries its text and code at the top level.
+          const err = new Error(data?.error?.message || data?.message || `Stream failed (${res.status})`);
           err.status = res.status;
-          err.code = data?.error?.code;
+          err.code = data?.error?.code || data?.code;
           err.details = data?.error?.details;
           throw err;
         }

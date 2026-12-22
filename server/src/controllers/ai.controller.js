@@ -21,6 +21,7 @@ import { acquireSlot, releaseSlot, getUserUsage } from '../services/queue/userLi
 import { getBreakerState } from '../services/queue/circuitBreaker.js';
 import { isInferenceAvailable } from '../services/health/probes.js';
 import { increment, METRIC } from '../services/health/metrics.js';
+import { planUser, usePlanFeature } from '../billing/plans.js';
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 
@@ -203,6 +204,18 @@ export const streamChat = asyncHandler(async (req, res) => {
     });
   }
 
+  // ── ATOZAS plan: one message of today's "ai_messages" allowance ──
+  // Counted only here, after the replay and duplicate paths, so a retried
+  // request never costs a second message. Nothing is refused while billing is
+  // not configured or atozasindia.in cannot be reached.
+  const plan = slot.duplicate
+    ? { allowed: true, refund() {} }
+    : await usePlanFeature(planUser(req), 'ai_messages');
+  if (!plan.allowed) {
+    await releaseSlot({ userId: String(userId), jobId, fingerprint: slot.fingerprint });
+    return res.status(402).json(plan.body);
+  }
+
   let assistantMessage = null;
 
   try {
@@ -293,6 +306,7 @@ export const streamChat = asyncHandler(async (req, res) => {
   } catch (err) {
     // The job never made it onto the queue, so nothing will release the slot.
     await releaseSlot({ userId: String(userId), jobId, fingerprint: slot.fingerprint });
+    plan.refund();
     if (assistantMessage && assistantMessage.status === 'pending') {
       await Message.deleteOne({ _id: assistantMessage._id }).catch(() => {});
     }
