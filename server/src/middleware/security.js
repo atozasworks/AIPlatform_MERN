@@ -28,6 +28,9 @@ export function helmetMiddleware() {
   const gsiFrame = ['https://accounts.google.com/gsi/', 'https://accounts.google.com'];
   const gsiStyle = ['https://accounts.google.com/gsi/style'];
   const gsiImg = ['https://*.googleusercontent.com'];
+  // ATOZAS plans: the /plans page loads the price list script from atozasindia.in
+  // and that script reads the public catalogue there. Nothing else is allowed.
+  const atozasBilling = ['https://atozasindia.in'];
 
   return helmet({
     contentSecurityPolicy: {
@@ -36,9 +39,9 @@ export function helmetMiddleware() {
         defaultSrc: ["'self'"],
         // The SPA calls only its own origin; the AI engine is never reachable
         // from the browser, it sits behind the API on loopback.
-        connectSrc: ["'self'", ...env.corsOrigins, ...gsiConnect],
+        connectSrc: ["'self'", ...env.corsOrigins, ...gsiConnect, ...atozasBilling],
         imgSrc: ["'self'", 'data:', 'blob:', ...gsiImg],
-        scriptSrc: ["'self'", ...gsiScript],
+        scriptSrc: ["'self'", ...gsiScript, ...atozasBilling],
         scriptSrcAttr: ["'none'"],
         // Tailwind injects styles at build time, but the runtime still needs
         // inline style attributes for dynamic values. GSI injects a tiny

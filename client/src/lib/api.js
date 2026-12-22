@@ -27,9 +27,10 @@ async function request(path, { method = 'GET', body, headers = {}, _retried = fa
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.success === false) {
-    const err = new Error(data?.error?.message || `Request failed (${res.status})`);
+    // An ATOZAS plan refusal (402) carries its text and code at the top level.
+    const err = new Error(data?.error?.message || data?.message || `Request failed (${res.status})`);
     err.status = res.status;
-    err.code = data?.error?.code;
+    err.code = data?.error?.code || data?.code;
     err.details = data?.error?.details;
     throw err;
   }

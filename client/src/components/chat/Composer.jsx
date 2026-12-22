@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useChat } from '../../store/chat.js';
 import { api } from '../../lib/api.js';
+import { PLANS_URL } from '../../lib/plan.js';
 import QueueStatus from './QueueStatus.jsx';
 
 /**
@@ -22,7 +24,7 @@ const MAX_BYTES = 2 * 1024 * 1024; // matches RAG_MAX_UPLOAD_BYTES default
  * extracts text, indexes the private RAG corpus, and returns the text so this
  * turn can ground on the file immediately.
  */
-export default function Composer() {
+export default function Composer({ plan }) {
   const [text, setText] = useState('');
   const [attachments, setAttachments] = useState([]);
   const [attachError, setAttachError] = useState(null);
@@ -158,6 +160,10 @@ export default function Composer() {
   const canSend =
     !isStreaming && !uploading && (Boolean(text.trim()) || readyAttachments.length > 0);
 
+  // ATOZAS plan: messages left today. null while plans are not enforced (nothing is shown then).
+  const messagesLeft = plan ? plan.left('ai_messages') : null;
+  const messagesLimit = plan ? plan.limit('ai_messages') : null;
+
   return (
     <div className="px-4 pb-2 pt-2">
       <QueueStatus />
@@ -286,6 +292,14 @@ export default function Composer() {
           </button>
         )}
       </div>
+      {messagesLeft !== null && typeof messagesLimit === 'number' && (
+        <p className="mx-auto mt-1.5 max-w-3xl px-2 text-center text-[11px] text-slate-400">
+          {messagesLeft} of {messagesLimit} messages left today.{' '}
+          <Link to={PLANS_URL} className="font-medium text-violet-600 hover:underline dark:text-violet-400">
+            {messagesLeft === 0 ? 'Get more' : 'See plans'}
+          </Link>
+        </p>
+      )}
       {imagePreview && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-label="Image preview" onMouseDown={(event) => { if (event.target === event.currentTarget) setImagePreview(null); }}>
           <button type="button" onClick={() => setImagePreview(null)} className="absolute right-4 top-4 flex h-11 w-11 items-center justify-center rounded-full bg-white text-2xl text-slate-800 shadow hover:bg-slate-100" aria-label="Close image preview" title="Close">×</button>

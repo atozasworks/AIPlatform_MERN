@@ -16,10 +16,44 @@ import {
 } from '../../validators/ai.validator.js';
 import * as conversationController from '../../controllers/conversation.controller.js';
 import { streamChat, resumeStream, cancelGeneration } from '../../controllers/ai.controller.js';
+import { Conversation } from '../../models/Conversation.js';
+import { planGate } from '../../billing/plans.js';
 
 const router = Router();
 
 router.use(requireAuth);
+
+// ── ATOZAS plan locks (atozas-features.json). Each looks only at the part of
+// the request it is about, and none refuses while billing is off. ──
+const pinGate = planGate('pinned_chats', {
+  when: (req) => req.body?.pinned === true,
+  // Chats the person has pinned now, without this one (pinning it twice changes nothing).
+  total: (req) =>
+    Conversation.countDocuments({
+      user: req.user._id,
+      pinned: true,
+      deletedAt: null,
+      _id: { $ne: req.params.id },
+    }),
+});
+// Unarchiving is always allowed, so no chat can get stuck in the archive.
+const archiveGate = planGate('archive_chats', {
+  count: 0,
+  when: (req) => req.body?.archived === true,
+});
+const shareGate = planGate('share_links', {
+  // A chat that already has a link gets the same link back: not a new one.
+  when: async (req) =>
+    Boolean(
+      await Conversation.exists({
+        _id: req.params.id,
+        user: req.user._id,
+        deletedAt: null,
+        shareToken: null,
+      }),
+    ),
+});
+const privateMessageGate = planGate('private_messages');
 
 router.post('/', validate(createConversationSchema), conversationController.create);
 router.get('/', validate(listConversationsSchema), conversationController.list);
@@ -34,10 +68,17 @@ router.post(
 router.post(
   '/:id/messages/:messageId/private',
   validate(messageIdSchema),
+  privateMessageGate,
   conversationController.makeMessagePrivate,
 );
-router.patch('/:id', validate(updateConversationSchema), conversationController.update);
-router.post('/:id/share', validate(conversationIdSchema), conversationController.share);
+router.patch(
+  '/:id',
+  validate(updateConversationSchema),
+  pinGate,
+  archiveGate,
+  conversationController.update,
+);
+router.post('/:id/share', validate(conversationIdSchema), shareGate, conversationController.share);
 router.delete('/:id/share', validate(conversationIdSchema), conversationController.unshare);
 router.delete('/:id', validate(conversationIdSchema), conversationController.remove);
 
