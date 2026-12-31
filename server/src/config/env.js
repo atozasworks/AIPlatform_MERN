@@ -153,6 +153,18 @@ const appCookieSecure = bool(process.env.COOKIE_SECURE, isProd) || appCookieSame
 const atozasCookieSameSite = sameSiteOr(process.env.ATOZAS_COOKIE_SAMESITE, 'lax');
 const atozasCookieSecure = bool(process.env.ATOZAS_COOKIE_SECURE, isProd) || atozasCookieSameSite === 'none';
 
+/**
+ * Where ATOZAS sends the visitor back after login. An address on localhost cannot work on a server: ATOZAS refuses
+ * it ("Invalid redirect URI"), and every visitor would end there. So the site's own address is used instead.
+ */
+const isLocalUrl = (url) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(url);
+const atozasRedirectUri = () => {
+  const given = (process.env.ATOZAS_REDIRECT_URI || '').trim();
+  const site = (process.env.FRONTEND_URL || '').trim().replace(/\/+$/, '');
+  if (isProd && given && isLocalUrl(given) && site && !isLocalUrl(site)) return `${site}/auth/atozas/callback`;
+  return given;
+};
+
 export const env = {
   nodeEnv: NODE_ENV,
   isProd,
@@ -278,6 +290,18 @@ export const env = {
       dimensions: num(process.env.EMBEDDING_DIMENSIONS, 1024),
       batchSize: num(process.env.EMBEDDING_BATCH_SIZE, 16),
       requestTimeoutMs: num(process.env.EMBEDDING_REQUEST_TIMEOUT_MS, 60000),
+      /**
+       * Ceiling for embedding ONE chat question at query time. The 60 s limit
+       * above suits document ingest, which runs off the answer path. A question
+       * is a few dozen tokens and normally embeds in about a second, but on the
+       * shared CPU box it can queue behind an ingest or a busy chat slot. Past
+       * this limit retrieval falls back to keyword search, which it already
+       * does when the embedding server is down, instead of holding the first
+       * token for up to a minute.
+       */
+      // `|| 5000`: an empty value would otherwise parse as 0 and switch dense
+      // retrieval off without any error.
+      queryTimeoutMs: num(process.env.EMBEDDING_QUERY_TIMEOUT_MS, 5000) || 5000,
       /**
        * Retrieval embedding models are asymmetric: the query and the stored
        * passage must be wrapped differently or similarity collapses. Qwen3
@@ -502,7 +526,7 @@ export const env = {
     issuer: (process.env.ATOZAS_ISSUER || '').replace(/\/+$/, ''),
     clientId: process.env.ATOZAS_CLIENT_ID || '',
     clientSecret: process.env.ATOZAS_CLIENT_SECRET || '',
-    redirectUri: process.env.ATOZAS_REDIRECT_URI || '',
+    redirectUri: atozasRedirectUri(),
     scope: process.env.ATOZAS_SCOPE || 'openid email profile',
     // Explicit endpoint overrides; blank => OIDC discovery from the issuer.
     authorizeUrl: process.env.ATOZAS_AUTHORIZE_URL || '',

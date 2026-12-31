@@ -36,9 +36,9 @@ export function normalize(vector) {
   return vector.map((v) => v / magnitude);
 }
 
-async function callEmbeddingServer(inputs) {
+async function callEmbeddingServer(inputs, { timeoutMs = env.ai.embeddings.requestTimeoutMs } = {}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), env.ai.embeddings.requestTimeoutMs);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(`${BASE_URL}/v1/embeddings`, {
@@ -93,20 +93,27 @@ async function callEmbeddingServer(inputs) {
 }
 
 /** Embeds text in batches so a large ingest cannot exhaust the server's slots. */
-async function embedBatched(texts) {
+async function embedBatched(texts, options) {
   const out = [];
   const size = Math.max(1, env.ai.embeddings.batchSize);
   for (let i = 0; i < texts.length; i += size) {
     const batch = texts.slice(i, i + size);
     // Sequential by design: parallel batches would starve chat generations.
-    out.push(...(await callEmbeddingServer(batch)));
+    out.push(...(await callEmbeddingServer(batch, options)));
   }
   return out;
 }
 
-/** Embeds a search query, wrapped in the model's query instruction. */
-export async function embedQuery(text) {
-  const [vector] = await embedBatched([`${env.ai.embeddings.queryPrefix}${String(text).trim()}`]);
+/**
+ * Embeds a search query, wrapped in the model's query instruction.
+ *
+ * Runs on the chat answer path, so it uses the short query timeout rather than
+ * the ingest one. See `EMBEDDING_QUERY_TIMEOUT_MS` in config/env.js.
+ */
+export async function embedQuery(text, { timeoutMs = env.ai.embeddings.queryTimeoutMs } = {}) {
+  const [vector] = await embedBatched([`${env.ai.embeddings.queryPrefix}${String(text).trim()}`], {
+    timeoutMs,
+  });
   return vector;
 }
 
@@ -114,6 +121,37 @@ export async function embedQuery(text) {
 export async function embedPassages(texts) {
   if (!texts.length) return [];
   return embedBatched(texts.map((t) => `${env.ai.embeddings.passagePrefix}${String(t).trim()}`));
+}
+
+/** True when an error means "the embedding server could not be used right now". */
+export function isEmbeddingOutage(err) {
+  return err?.code === 'EMBEDDING_UNAVAILABLE' || err?.code === 'EMBEDDING_TIMEOUT';
+}
+
+/**
+ * Embeds document chunks when the embedding server can be used, and returns
+ * null when it cannot (switched off, down, or timed out).
+ *
+ * An upload must not fail because of an embedding outage: the user attached a
+ * file to ask about it now, and the text has already been extracted. Without
+ * vectors the document is still stored and found by keyword search — the same
+ * degraded mode retrieval already runs in while the server is down — and it is
+ * embedded later by `backfillEmbeddings`.
+ *
+ * Any other failure (a bug, a malformed response we cannot explain) still throws.
+ */
+export async function embedPassagesIfAvailable(
+  texts,
+  { embed = embedPassages, enabled = env.ai.embeddings.enabled } = {},
+) {
+  if (!enabled) return null;
+  try {
+    return await embed(texts);
+  } catch (err) {
+    if (!isEmbeddingOutage(err)) throw err;
+    logger.warn({ err: err.message }, 'Embedding unavailable; storing document for keyword search only');
+    return null;
+  }
 }
 
 export function isEmbeddingEnabled() {

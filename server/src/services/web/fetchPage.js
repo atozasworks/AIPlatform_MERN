@@ -80,7 +80,13 @@ async function fetchWithGuards(rawUrl, callerSignal) {
   let current = rawUrl;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    // An 'abort' listener added after the signal fired never runs, so a fetch
+    // started now would ignore the retrieval budget and the Stop button and
+    // run to its own timeout. Check before each hop instead.
+    if (callerSignal?.aborted) return null;
+
     const verdict = await vetUrl(current);
+    if (callerSignal?.aborted) return null;
     if (!verdict.ok) {
       logger.debug({ url: current, reason: verdict.reason }, 'Web fetch blocked by egress guard');
       return null;

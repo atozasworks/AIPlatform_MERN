@@ -3,14 +3,17 @@ import { sendSuccess } from '../utils/ApiResponse.js';
 import {
   createConversation,
   listConversations,
+  searchConversations,
   getOwnedConversation,
   getMessages,
   updateConversation,
   softDeleteConversation,
+  purgeStaleTemporaryChats,
   enableConversationShare,
   disableConversationShare,
   prepareMessageEdit,
   setMessagePrivate,
+  setMessageFeedback,
 } from '../services/conversation.service.js';
 import { sendPrivateCodeEmail } from '../services/email.service.js';
 import { logger } from '../config/logger.js';
@@ -22,10 +25,24 @@ export const create = asyncHandler(async (req, res) => {
 
 export const list = asyncHandler(async (req, res) => {
   const result = await listConversations(req.user._id, req.query);
+  // Opening the chat list is a good moment to clear out this user's abandoned
+  // temporary chats. It never delays or fails the list itself.
+  if (!req.query.cursor && (!req.query.folder || req.query.folder === 'none')) {
+    purgeStaleTemporaryChats({ userId: req.user._id }).catch((err) =>
+      logger.warn({ err }, 'Could not clear stale temporary chats'),
+    );
+  }
   return sendSuccess(res, { conversations: result.items }, {
     meta: { nextCursor: result.nextCursor, hasMore: result.hasMore },
   });
 });
+
+/** GET /conversations/search?q= — the caller's chats whose title or messages contain `q`. */
+export const search = asyncHandler(async (req, res) =>
+  sendSuccess(res, {
+    results: await searchConversations(req.user._id, { q: req.query.q, limit: req.query.limit }),
+  }),
+);
 
 export const getOne = asyncHandler(async (req, res) => {
   const convo = await getOwnedConversation(req.user._id, req.params.id);
@@ -66,6 +83,17 @@ export const unshare = asyncHandler(async (req, res) => {
 export const editMessage = asyncHandler(async (req, res) => {
   const prep = await prepareMessageEdit(req.user._id, req.params.id, req.params.messageId);
   return sendSuccess(res, { ...prep, content: req.body.content });
+});
+
+/** Saves (or clears) the user's 👍 / 👎 on an assistant reply. */
+export const messageFeedback = asyncHandler(async (req, res) => {
+  const message = await setMessageFeedback(
+    req.user._id,
+    req.params.id,
+    req.params.messageId,
+    req.body.feedback,
+  );
+  return sendSuccess(res, { messageId: String(message._id), feedback: message.feedback });
 });
 
 /**

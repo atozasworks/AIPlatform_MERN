@@ -94,6 +94,12 @@ export default function PublicChatPage() {
             <InstallAppButton />
             <ThemeToggle />
             <Link
+              to="/plans"
+              className="rounded-lg px-2 py-1.5 text-sm font-medium text-slate-600 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              Plans
+            </Link>
+            <Link
               to="/login"
               className="rounded-lg bg-gradient-to-r from-blue-600 to-violet-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm transition hover:from-blue-700 hover:to-violet-700"
             >

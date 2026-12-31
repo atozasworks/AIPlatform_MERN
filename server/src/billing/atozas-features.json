@@ -1,0 +1,23 @@
+{
+  "app_id": "atozasai",
+  "features": [
+    { "key": "ai_messages", "label": "AI chat", "ai": true, "unit": "messages", "period": "day",
+      "description": "Ask anything and get an answer. Editing a message and asking again counts as a new message.",
+      "tiers": { "free": 10, "basic": 100, "pro": 400 } },
+    { "key": "file_uploads", "label": "Ask about your files (PDF, Word, Excel, text)", "ai": true, "unit": "files", "period": "day",
+      "description": "Attach a file to a chat and the AI reads it before it answers.",
+      "tiers": { "free": 3, "basic": 20, "pro": 60 } },
+    { "key": "image_reading", "label": "Read text in photos and screenshots", "ai": true, "unit": "images", "period": "day",
+      "description": "Attach a picture and the AI reads the text in it.",
+      "tiers": { "free": 2, "basic": 20, "pro": 60 } },
+    { "key": "chat_history", "label": "Chat history with search", "tiers": { "free": true } },
+    { "key": "message_versions", "label": "Edit a message and switch between versions", "tiers": { "free": true } },
+    { "key": "pinned_chats", "label": "Pinned chats", "unit": "chats", "period": "total",
+      "tiers": { "free": 3, "basic": 20, "pro": "unlimited" } },
+    { "key": "share_links", "label": "Share a chat with a link", "unit": "links", "period": "month",
+      "tiers": { "free": 3, "basic": 30, "pro": "unlimited" } },
+    { "key": "private_messages", "label": "Private messages with a code sent to your email", "unit": "messages", "period": "month",
+      "tiers": { "free": 5, "basic": 50, "pro": "unlimited" } },
+    { "key": "archive_chats", "label": "Archive old chats", "tiers": { "free": false, "basic": true } }
+  ]
+}
