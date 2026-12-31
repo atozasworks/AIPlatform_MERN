@@ -153,6 +153,18 @@ const appCookieSecure = bool(process.env.COOKIE_SECURE, isProd) || appCookieSame
 const atozasCookieSameSite = sameSiteOr(process.env.ATOZAS_COOKIE_SAMESITE, 'lax');
 const atozasCookieSecure = bool(process.env.ATOZAS_COOKIE_SECURE, isProd) || atozasCookieSameSite === 'none';
 
+/**
+ * Where ATOZAS sends the visitor back after login. An address on localhost cannot work on a server: ATOZAS refuses
+ * it ("Invalid redirect URI"), and every visitor would end there. So the site's own address is used instead.
+ */
+const isLocalUrl = (url) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(url);
+const atozasRedirectUri = () => {
+  const given = (process.env.ATOZAS_REDIRECT_URI || '').trim();
+  const site = (process.env.FRONTEND_URL || '').trim().replace(/\/+$/, '');
+  if (isProd && given && isLocalUrl(given) && site && !isLocalUrl(site)) return `${site}/auth/atozas/callback`;
+  return given;
+};
+
 export const env = {
   nodeEnv: NODE_ENV,
   isProd,
@@ -514,7 +526,7 @@ export const env = {
     issuer: (process.env.ATOZAS_ISSUER || '').replace(/\/+$/, ''),
     clientId: process.env.ATOZAS_CLIENT_ID || '',
     clientSecret: process.env.ATOZAS_CLIENT_SECRET || '',
-    redirectUri: process.env.ATOZAS_REDIRECT_URI || '',
+    redirectUri: atozasRedirectUri(),
     scope: process.env.ATOZAS_SCOPE || 'openid email profile',
     // Explicit endpoint overrides; blank => OIDC discovery from the issuer.
     authorizeUrl: process.env.ATOZAS_AUTHORIZE_URL || '',
