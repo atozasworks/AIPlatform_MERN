@@ -233,6 +233,8 @@ for (const key of KEYS) {
   value = cleanIncoming(value);
   if (key === 'GOOGLE_CLIENT_ID' || URL_KEYS.has(key)) value = value.trim();
   if (value === '') continue;
+  // The site keeps the port it runs on: Nginx sends it there.
+  if (key === 'PORT' && /^\d+$/.test(existing.get('PORT') || '')) continue;
   if (URL_KEYS.has(key) && !isSelfHostedUrl(value, allow)) {
     const host = hostnameOf(value);
     skipped.push(host === '(invalid url)' ? `${key} (not a url)` : `${key} (${host})`);
