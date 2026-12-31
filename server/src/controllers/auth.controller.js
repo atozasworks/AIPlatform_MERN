@@ -27,6 +27,19 @@ export const me = asyncHandler(async (req, res) => {
 });
 
 /**
+ * PATCH /auth/me: the signed-in user changes their own display name or the
+ * answer mode new chats start in. The body is limited to those fields by
+ * `updateMeSchema`.
+ */
+export const updateMe = asyncHandler(async (req, res) => {
+  const { name, defaultProfile } = req.body;
+  if (name !== undefined) req.user.name = name;
+  if (defaultProfile !== undefined) req.user.set('settings.defaultProfile', defaultProfile);
+  await req.user.save();
+  return sendSuccess(res, { user: req.user.toJSON() });
+});
+
+/**
  * Rotates tokens using the refresh cookie, validating the version claim.
  * Remaining lifetime is taken from the refresh token's `exp` so refresh cannot
  * slide the absolute session past the original login window.

@@ -81,6 +81,11 @@ export async function search(query, options = {}) {
     url.searchParams.set('engines', env.web.searxngEngines.join(','));
   }
 
+  // A listener added after the caller already aborted never fires, so the
+  // search would run its full timeout for nobody. An aborted search returns no
+  // hits either way.
+  if (options.signal?.aborted) return [];
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), env.web.searxngTimeoutMs);
   const onCallerAbort = () => controller.abort();

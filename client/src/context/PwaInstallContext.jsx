@@ -95,12 +95,18 @@ export function PwaInstallProvider({ children }) {
     <PwaInstallContext.Provider value={{ installApp, installed }}>
       {children}
       {!installed && promptOpen && (
-        <div className="fixed inset-x-4 bottom-4 z-50 flex justify-end sm:inset-x-6 sm:bottom-6">
+        // The row that positions the card spans the page, so it must let clicks
+        // through (pointer-events-none); only the card itself takes them. It
+        // sits under the header rather than at the bottom, where it would lie
+        // on top of the message box and the sidebar's links. On narrower
+        // screens the header wraps onto a second row of buttons (Sign in, theme),
+        // so the card starts lower there.
+        <div className="pointer-events-none fixed inset-x-4 top-32 z-50 flex justify-end sm:inset-x-6 lg:top-20">
           <section
             role="dialog"
             aria-modal="false"
             aria-labelledby="pwa-install-title"
-            className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+            className="pointer-events-auto w-full max-w-sm rounded-xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
           >
             <h2 id="pwa-install-title" className="text-lg font-semibold">Install AtozAS AI</h2>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
@@ -136,7 +142,12 @@ export function PwaInstallProvider({ children }) {
   );
 }
 
-export function InstallAppButton() {
+/**
+ * @param {object} props
+ * @param {boolean} [props.compact]  Only an icon below the `lg` width, for a
+ *   header that also holds other controls.
+ */
+export function InstallAppButton({ compact = false }) {
   const context = useContext(PwaInstallContext);
   if (!context || context.installed) return null;
 
@@ -144,9 +155,29 @@ export function InstallAppButton() {
     <button
       type="button"
       onClick={context.installApp}
-      className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+      aria-label="Install app"
+      title={compact ? 'Install app' : undefined}
+      className={`rounded-lg border border-slate-300 text-sm font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 ${
+        compact
+          ? 'flex h-9 w-9 flex-none items-center justify-center whitespace-nowrap lg:h-auto lg:w-auto lg:px-3 lg:py-1.5'
+          : 'px-3 py-1.5'
+      }`}
     >
-      Install app
+      {compact && (
+        <svg
+          className="h-4 w-4 lg:hidden"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden
+        >
+          <path d="M12 3v12M7 10l5 5 5-5M4 20h16" />
+        </svg>
+      )}
+      <span className={compact ? 'hidden lg:inline' : undefined}>Install app</span>
     </button>
   );
 }

@@ -7,13 +7,15 @@ import {
   markWelcomeSeen,
   pickRandomGreeting,
 } from '../../lib/promptSuggestions.js';
+import { TEMPORARY_CHAT_NOTE } from '../../lib/temporaryChat.js';
+import { TemporaryIcon } from './ChatHeader.jsx';
 
 /**
  * Empty chat canvas.
  * - First-time: full welcome (logo + hello + subtitle). Composer is centered by ChatPage.
  * - Returning: one random ChatGPT-style greeting; changes on refresh / new empty chat.
  */
-export default function EmptyState({ variant = 'auto' }) {
+export default function EmptyState({ variant = 'auto', temporary = false }) {
   const user = useAuth((s) => s.user);
   const conversations = useChat((s) => s.conversations);
   const firstName = user?.name?.split(' ')[0] || 'there';
@@ -46,6 +48,22 @@ export default function EmptyState({ variant = 'auto' }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional remount roll
     [],
   );
+
+  if (temporary) {
+    return (
+      <div className="w-full max-w-3xl px-4 pb-5 text-center">
+        <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900">
+          <TemporaryIcon className="h-6 w-6" />
+        </span>
+        <h1 className="text-xl font-semibold tracking-tight text-slate-800 dark:text-slate-100 sm:text-2xl">
+          Temporary chat
+        </h1>
+        <p className="mx-auto mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">
+          {TEMPORARY_CHAT_NOTE}
+        </p>
+      </div>
+    );
+  }
 
   if (isFirstTime) {
     return (

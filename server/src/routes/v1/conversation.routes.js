@@ -6,8 +6,10 @@ import {
   updateConversationSchema,
   conversationIdSchema,
   listConversationsSchema,
+  searchConversationsSchema,
   editMessageSchema,
   messageIdSchema,
+  messageFeedbackSchema,
 } from '../../validators/conversation.validator.js';
 import {
   chatStreamSchema,
@@ -57,6 +59,8 @@ const privateMessageGate = planGate('private_messages');
 
 router.post('/', validate(createConversationSchema), conversationController.create);
 router.get('/', validate(listConversationsSchema), conversationController.list);
+// Before '/:id', so 'search' is not read as a conversation id.
+router.get('/search', validate(searchConversationsSchema), conversationController.search);
 router.get('/:id', validate(conversationIdSchema), conversationController.getOne);
 router.get('/:id/messages', validate(conversationIdSchema), conversationController.messages);
 router.post(
@@ -71,6 +75,13 @@ router.post(
   privateMessageGate,
   conversationController.makeMessagePrivate,
 );
+// Rate an assistant reply: 'like', 'dislike', or null to clear the rating.
+router.post(
+  '/:id/messages/:messageId/feedback',
+  validate(messageFeedbackSchema),
+  conversationController.messageFeedback,
+);
+
 router.patch(
   '/:id',
   validate(updateConversationSchema),

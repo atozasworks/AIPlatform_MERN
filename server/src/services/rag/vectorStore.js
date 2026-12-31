@@ -112,6 +112,23 @@ export function scopeFilter(scope) {
   return { deletedAt: null, $or: clauses };
 }
 
+/**
+ * Whether `scope` can see at least one chunk.
+ *
+ * Most accounts have never uploaded a document. For them, embedding the question
+ * is wasted time on the CPU box, because there is nothing to compare it with.
+ * This check is one indexed `exists` lookup ({visibility, owner, deletedAt}),
+ * and it asks MongoDB rather than the in-process vector cache. The cache is
+ * capped and can be a few seconds stale, so it could miss a chunk that keyword
+ * search would still find.
+ *
+ * @param {{ userId: string, organizationId?: string|null }} scope
+ * @returns {Promise<boolean>}
+ */
+export async function hasVisibleChunks(scope) {
+  return Boolean(await DocumentChunk.exists(scopeFilter(scope)));
+}
+
 function dot(a, b) {
   const n = Math.min(a.length, b.length);
   let sum = 0;
@@ -199,4 +216,11 @@ export function getCacheStats() {
   };
 }
 
-export default { searchDense, searchKeyword, loadChunks, bumpCorpusVersion, scopeFilter };
+export default {
+  searchDense,
+  searchKeyword,
+  loadChunks,
+  bumpCorpusVersion,
+  scopeFilter,
+  hasVisibleChunks,
+};

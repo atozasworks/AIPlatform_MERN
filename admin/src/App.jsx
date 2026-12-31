@@ -5,6 +5,7 @@ import Layout from './components/Layout.jsx';
 import LoginPage from './pages/LoginPage.jsx';
 import DashboardPage from './pages/DashboardPage.jsx';
 import CollectionPage from './pages/CollectionPage.jsx';
+import AiPage from './pages/AiPage.jsx';
 
 function RequireAdmin({ children }) {
   const status = useAuth((s) => s.status);
@@ -37,6 +38,7 @@ export default function App() {
         }
       >
         <Route path="/" element={<DashboardPage />} />
+        <Route path="/ai" element={<AiPage />} />
         <Route path="/collections/:model" element={<CollectionPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

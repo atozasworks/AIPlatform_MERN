@@ -41,6 +41,8 @@ const userSchema = new Schema(
     settings: {
       theme: { type: String, enum: ['light', 'dark', 'system'], default: 'system' },
       language: { type: String, default: 'en' },
+      // Answer mode a new chat starts in. '' = use the site default.
+      defaultProfile: { type: String, default: '', maxlength: 40 },
     },
 
     // Memory feature (populated in later phases; toggle available now)

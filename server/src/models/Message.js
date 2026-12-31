@@ -26,6 +26,8 @@ const messageSchema = new Schema(
 
     provider: { type: String, default: null },
     model: { type: String, default: null },
+    /** Answer mode that wrote this reply, so ratings can be compared by mode. */
+    profile: { type: String, default: null },
 
     attachments: { type: [Schema.Types.Mixed], default: [] },
     citations: { type: [Schema.Types.Mixed], default: [] },
@@ -64,6 +66,12 @@ messageSchema.index({ conversation: 1, createdAt: 1 });
 messageSchema.index(
   { conversation: 1, 'clientMeta.clientMessageId': 1 },
   { partialFilterExpression: { 'clientMeta.clientMessageId': { $type: 'string' } } },
+);
+
+// Rated replies are a small share of all messages; the admin dashboard counts them.
+messageSchema.index(
+  { createdAt: 1 },
+  { name: 'rated_by_date', partialFilterExpression: { feedback: { $type: 'string' } } },
 );
 
 messageSchema.set('toJSON', { virtuals: true, versionKey: false });
