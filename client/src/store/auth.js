@@ -95,6 +95,13 @@ export const useAuth = create((set, get) => ({
     return data.user;
   },
 
+  /** Saves the user's own name or default answer mode; returns the updated user. */
+  async updateProfile(patch) {
+    const { user } = await api.patch('/auth/me', patch);
+    set({ user });
+    return user;
+  },
+
   async logout() {
     clearSessionTimer();
     // Stay signed out here (all tabs) even while signed in at ATOZAS, until a login button is pressed.

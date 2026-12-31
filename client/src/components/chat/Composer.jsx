@@ -1,7 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useChat } from '../../store/chat.js';
 import { api } from '../../lib/api.js';
+import { PLANS_URL } from '../../lib/plan.js';
 import QueueStatus from './QueueStatus.jsx';
+import ModePicker from './ModePicker.jsx';
+import VoiceInputButton from './VoiceInputButton.jsx';
+import TemplatesModal from './TemplatesModal.jsx';
+import { useVoiceInput } from '../../hooks/useVoiceInput.js';
+import {
+  DEFAULT_ATTACHMENT_PROMPT,
+  attachmentBlock,
+  createImageThumbnail,
+} from '../../lib/attachments.js';
+import { firstBlankRange, insertIntoDraft } from '../../lib/promptTemplates.js';
 
 /**
  * Broad picker list. Final acceptance is decided server-side after text
@@ -12,6 +24,8 @@ import QueueStatus from './QueueStatus.jsx';
 const ACCEPTED =
   '.pdf,.docx,.doc,.xlsx,.xls,.xlsm,.ods,.txt,.md,.markdown,.csv,.tsv,.json,.html,.htm,.log,.xml,.yaml,.yml,.rtf,.js,.ts,.jsx,.tsx,.py,.java,.c,.cpp,.h,.css,.sql,.ini,.conf,.env,.sh,.bat,.ps1,.go,.rs,.php,.rb,.swift,.kt,.tex,.png,.jpg,.jpeg,.webp,.bmp,.svg';
 const MAX_BYTES = 2 * 1024 * 1024; // matches RAG_MAX_UPLOAD_BYTES default
+/** Combined thumbnail size per message; keeps the request under the 1 MB JSON limit. */
+const MAX_THUMBNAILS_CHARS = 720_000;
 
 /**
  * Sticky prompt composer. Enter sends, Shift+Enter adds a newline. While a
@@ -22,16 +36,42 @@ const MAX_BYTES = 2 * 1024 * 1024; // matches RAG_MAX_UPLOAD_BYTES default
  * extracts text, indexes the private RAG corpus, and returns the text so this
  * turn can ground on the file immediately.
  */
-export default function Composer() {
+export default function Composer({ plan }) {
   const [text, setText] = useState('');
   const [attachments, setAttachments] = useState([]);
   const [attachError, setAttachError] = useState(null);
   const [imagePreview, setImagePreview] = useState(null);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
   const isStreaming = useChat((s) => s.isStreaming);
   const sendMessage = useChat((s) => s.sendMessage);
   const stopStreaming = useChat((s) => s.stopStreaming);
+  const profiles = useChat((s) => s.profiles);
+  const selectedProfile = useChat((s) => s.selectedProfile);
+  const defaultProfile = useChat((s) => s.defaultProfile);
+  const setProfile = useChat((s) => s.setProfile);
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
+  const voice = useVoiceInput({ getText: () => text, setText });
+
+  // Dictated words arrive without a keystroke, so the box is resized here too.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (text) el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [text]);
+
+  // Files waiting to be sent do not cross between a saved chat and a
+  // temporary one: a file attached for one would otherwise be kept (or not
+  // kept) by the rules of the other. Typed text stays.
+  const temporary = useChat((s) => s.temporary);
+  useEffect(() => {
+    setAttachments((prev) => {
+      prev.forEach((a) => a.previewUrl && URL.revokeObjectURL(a.previewUrl));
+      return prev.length ? [] : prev;
+    });
+    setAttachError(null);
+  }, [temporary]);
 
   const uploading = attachments.some((a) => a.status === 'uploading');
   const readyAttachments = attachments.filter((a) => a.status === 'ready');
@@ -48,28 +88,41 @@ export default function Composer() {
     if (isStreaming || uploading) return;
     if (!value && readyAttachments.length === 0) return;
 
+    // The extracted text goes to the model inside `content`; the chat bubble
+    // hides it and shows the attachment itself from `sentAttachments`.
     let content = value;
+    const sentAttachments = [];
     if (readyAttachments.length) {
       const budget = 80_000;
       let used = 0;
+      let thumbnailChars = 0;
       const blocks = [];
       for (const a of readyAttachments) {
         const remaining = budget - used;
         if (remaining < 200) break;
         const body = String(a.content || '').slice(0, remaining);
-        blocks.push(`--- Attached file: ${a.title} ---\n${body}`);
+        blocks.push(attachmentBlock(a.title, body));
         used += body.length;
+
+        const meta = { name: a.title, kind: a.isImage ? 'image' : 'file' };
+        if (a.thumbnail && thumbnailChars + a.thumbnail.length <= MAX_THUMBNAILS_CHARS) {
+          meta.thumbnail = a.thumbnail;
+          thumbnailChars += a.thumbnail.length;
+        }
+        sentAttachments.push(meta);
       }
-      const prompt = value || 'Please use the attached document(s) to answer.';
+      const prompt = value || DEFAULT_ATTACHMENT_PROMPT;
       content = `${prompt}\n\n${blocks.join('\n\n')}`;
     }
 
+    // Words still on their way from the microphone must not refill the box.
+    voice.cancel();
     setText('');
     attachments.forEach((a) => a.previewUrl && URL.revokeObjectURL(a.previewUrl));
     setAttachments([]);
     setAttachError(null);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
-    await sendMessage(content);
+    await sendMessage(content, { attachments: sentAttachments });
   };
 
   const onKeyDown = (e) => {
@@ -84,6 +137,31 @@ export default function Composer() {
     const el = e.target;
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  };
+
+  const closeTemplates = () => {
+    setTemplatesOpen(false);
+    textareaRef.current?.focus();
+  };
+
+  /** Puts a finished template in the box. The user reads it and sends it. */
+  const insertTemplate = (templateText) => {
+    // Words still on their way from the microphone must not replace it.
+    voice.cancel();
+    const next = insertIntoDraft(text, templateText);
+    setText(next);
+    setTemplatesOpen(false);
+    // Once the new text is in the box: select the first blank that was left
+    // empty, so typing fills it, or go to the end.
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      const offset = next.length - templateText.length;
+      const blank = firstBlankRange(templateText);
+      el.focus();
+      if (blank) el.setSelectionRange(offset + blank[0], offset + blank[1]);
+      else el.setSelectionRange(next.length, next.length);
+    });
   };
 
   const openFilePicker = () => {
@@ -108,7 +186,7 @@ export default function Composer() {
       const previewUrl = isImage ? URL.createObjectURL(file) : null;
       setAttachments((prev) => [
         ...prev,
-        { localId, title: file.name, status: 'uploading', previewUrl },
+        { localId, title: file.name, status: 'uploading', previewUrl, isImage },
       ]);
 
       try {
@@ -116,7 +194,18 @@ export default function Composer() {
         form.append('file', file, file.name);
         form.append('title', file.name);
 
-        const { document, reused, content } = await api.upload('/rag/documents/upload', form);
+        // A small copy of the image is stored with the message so the chat
+        // shows the picture (not its OCR text), including after a reload.
+        const [{ document, reused, content }, thumbnail] = await Promise.all([
+          api.upload('/rag/documents/upload', form),
+          isImage ? createImageThumbnail(file) : Promise.resolve(null),
+        ]);
+        // In a temporary chat the file is not kept in the user's documents
+        // either: its text is already here for this message. A file that was
+        // in their documents before (`reused`) is left alone.
+        if (useChat.getState().temporary && document?.id && !reused) {
+          api.delete(`/rag/documents/${document.id}`).catch(() => {});
+        }
         if (!String(content || '').trim()) {
           throw new Error('No readable text was found in this file.');
         }
@@ -132,6 +221,7 @@ export default function Composer() {
                   status: 'ready',
                   reused: Boolean(reused),
                   content,
+                  thumbnail,
                 }
               : a,
           ),
@@ -158,10 +248,14 @@ export default function Composer() {
   const canSend =
     !isStreaming && !uploading && (Boolean(text.trim()) || readyAttachments.length > 0);
 
+  // ATOZAS plan: messages left today. null while plans are not enforced (nothing is shown then).
+  const messagesLeft = plan ? plan.left('ai_messages') : null;
+  const messagesLimit = plan ? plan.limit('ai_messages') : null;
+
   return (
     <div className="px-4 pb-2 pt-2">
       <QueueStatus />
-      {(attachments.length > 0 || attachError) && (
+      {(attachments.length > 0 || attachError || voice.error) && (
         <div className="mx-auto mb-2 max-w-3xl space-y-1.5">
           {attachments.length > 0 && (
             <ul className="flex flex-wrap gap-2">
@@ -193,6 +287,22 @@ export default function Composer() {
           {attachError && (
             <p className="text-xs text-red-600 dark:text-red-400">{attachError}</p>
           )}
+          {voice.error && (
+            <p className="text-xs text-red-600 dark:text-red-400" role="alert">{voice.error}</p>
+          )}
+        </div>
+      )}
+      {/* On a phone the box has no room for another button, so it sits above. */}
+      {!text && (
+        <div className="mx-auto mb-1.5 flex max-w-3xl sm:hidden">
+          <button
+            type="button"
+            onClick={() => setTemplatesOpen(true)}
+            className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+          >
+            <TemplatesIcon className="h-3.5 w-3.5" />
+            Templates
+          </button>
         </div>
       )}
       <div className="mx-auto flex max-w-3xl items-end gap-2 rounded-3xl border border-slate-200 bg-white p-2 pl-4 shadow-lg shadow-slate-200/50 transition focus-within:border-violet-400 dark:border-slate-700 dark:bg-slate-900 dark:shadow-black/20">
@@ -224,20 +334,37 @@ export default function Composer() {
             <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
           </svg>
         </button>
+        <button
+          type="button"
+          onClick={() => setTemplatesOpen(true)}
+          title="Prompt templates"
+          aria-label="Prompt templates"
+          className="-ml-1 hidden h-9 w-9 flex-none items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 sm:flex"
+        >
+          <TemplatesIcon className="h-5 w-5" />
+        </button>
         <textarea
           ref={textareaRef}
           value={text}
           onChange={onInput}
           onKeyDown={onKeyDown}
           rows={1}
-          placeholder="Ask me anything, I'm here to help you with answers, ideas, and more."
-          className="max-h-52 flex-1 resize-none self-center bg-transparent py-2 outline-none"
+          placeholder={voice.listening ? 'Listening…' : "Ask me anything, I'm here to help you with answers, ideas, and more."}
+          className="max-h-52 min-w-0 flex-1 resize-none self-center bg-transparent py-2 outline-none"
         />
+        <ModePicker
+          profiles={profiles}
+          value={selectedProfile}
+          defaultId={defaultProfile}
+          onChange={setProfile}
+        />
+        <VoiceInputButton voice={voice} />
         <button
           type="button"
           title="Emoji"
           aria-label="Emoji"
-          className="flex h-9 w-9 flex-none items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
+          // Hidden on phones and tablets: there the room is needed to type in.
+          className="hidden h-9 w-9 flex-none lg:flex items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
         >
           <svg
             className="h-5 w-5"
@@ -286,6 +413,15 @@ export default function Composer() {
           </button>
         )}
       </div>
+      {messagesLeft !== null && typeof messagesLimit === 'number' && (
+        <p className="mx-auto mt-1.5 max-w-3xl px-2 text-center text-[11px] text-slate-400">
+          {messagesLeft} of {messagesLimit} messages left today.{' '}
+          <Link to={PLANS_URL} className="font-medium text-violet-600 hover:underline dark:text-violet-400">
+            {messagesLeft === 0 ? 'Get more' : 'See plans'}
+          </Link>
+        </p>
+      )}
+      {templatesOpen && <TemplatesModal onUse={insertTemplate} onClose={closeTemplates} />}
       {imagePreview && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-label="Image preview" onMouseDown={(event) => { if (event.target === event.currentTarget) setImagePreview(null); }}>
           <button type="button" onClick={() => setImagePreview(null)} className="absolute right-4 top-4 flex h-11 w-11 items-center justify-center rounded-full bg-white text-2xl text-slate-800 shadow hover:bg-slate-100" aria-label="Close image preview" title="Close">×</button>
@@ -308,6 +444,26 @@ function PaperclipIcon({ className }) {
       strokeLinejoin="round"
     >
       <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+    </svg>
+  );
+}
+
+/** A page with lines and a corner star: text that is ready to use. */
+function TemplatesIcon({ className }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M12 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7" />
+      <path d="M8 12h5M8 16h8" />
+      <path d="m18 2 1.2 2.8L22 6l-2.8 1.2L18 10l-1.2-2.8L14 6l2.8-1.2Z" />
     </svg>
   );
 }

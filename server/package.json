@@ -11,8 +11,9 @@
     "start": "node src/index.js",
     "start:worker": "node src/worker.js",
     "test": "node --test test/*.test.js",
-    "test:e2e": "node --test --test-concurrency=1 test/integration/*.e2e.test.js",
+    "test:e2e": "node --test --test-force-exit --test-concurrency=1 test/integration/*.e2e.test.js",
     "create-admin": "node scripts/create-admin.mjs",
+    "rag:backfill": "node scripts/rag-backfill.mjs",
     "postinstall": "node scripts/build-auth-kit.mjs"
   },
   "dependencies": {
@@ -37,10 +38,10 @@
     "jsdom": "^29.1.1",
     "jsonwebtoken": "^9.0.2",
     "mammoth": "^1.12.1",
-    "mongoose": "^8.8.0",
+    "mongoose": "^9.14.2",
     "multer": "^2.2.0",
     "nanoid": "^5.0.8",
-    "nodemailer": "^9.0.3",
+    "nodemailer": "^11.4.1",
     "pdf-parse": "^2.4.5",
     "pino": "^9.5.0",
     "pino-http": "^10.3.0",
@@ -58,5 +59,9 @@
   },
   "engines": {
     "node": ">=18.18.0"
+  },
+  "overrides": {
+    "mongoose": "$mongoose",
+    "mongodb": "^7.10.1"
   }
 }

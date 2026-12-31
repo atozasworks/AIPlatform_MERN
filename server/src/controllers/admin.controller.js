@@ -22,6 +22,7 @@ import {
   getDocument,
   getOverview,
 } from '../services/admin/dataBrowser.js';
+import { getAiUsage } from '../services/admin/aiUsage.js';
 
 // Mirror auth.controller's session cookies so the admin panel shares the exact
 // same httpOnly JWT session the rest of the platform already trusts. Because
@@ -234,6 +235,11 @@ export const aiStatus = asyncHandler(async (_req, res) => {
   });
 });
 
+/** GET /admin/ai/usage?days=7|30|90&offset=330 — how much, how fast, how well. */
+export const aiUsage = asyncHandler(async (req, res) =>
+  sendSuccess(res, await getAiUsage(req.query)),
+);
+
 /** POST /admin/ai/queue/pause — stop admitting work (maintenance, model swap). */
 export const pauseGenerationQueue = asyncHandler(async (_req, res) => {
   await pauseQueue();
@@ -257,6 +263,7 @@ export default {
   adminMe,
   adminLogout,
   aiStatus,
+  aiUsage,
   pauseGenerationQueue,
   resumeGenerationQueue,
   cleanQueue,

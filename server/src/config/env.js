@@ -279,6 +279,18 @@ export const env = {
       batchSize: num(process.env.EMBEDDING_BATCH_SIZE, 16),
       requestTimeoutMs: num(process.env.EMBEDDING_REQUEST_TIMEOUT_MS, 60000),
       /**
+       * Ceiling for embedding ONE chat question at query time. The 60 s limit
+       * above suits document ingest, which runs off the answer path. A question
+       * is a few dozen tokens and normally embeds in about a second, but on the
+       * shared CPU box it can queue behind an ingest or a busy chat slot. Past
+       * this limit retrieval falls back to keyword search, which it already
+       * does when the embedding server is down, instead of holding the first
+       * token for up to a minute.
+       */
+      // `|| 5000`: an empty value would otherwise parse as 0 and switch dense
+      // retrieval off without any error.
+      queryTimeoutMs: num(process.env.EMBEDDING_QUERY_TIMEOUT_MS, 5000) || 5000,
+      /**
        * Retrieval embedding models are asymmetric: the query and the stored
        * passage must be wrapped differently or similarity collapses. Qwen3
        * wants an instruction block on the query and raw text on the passage.

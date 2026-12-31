@@ -139,6 +139,24 @@ export function isValidProfile(id) {
  * @param {string} [id]
  * @param {{ maxTokens?: number }} [overrides]
  */
+/**
+ * Lowest temperature used when the user asks for an answer again.
+ *
+ * Profiles sample at 0.1–0.3 so answers stay factual, which also makes them
+ * close to deterministic: a regenerate at the same setting usually returns the
+ * same text word for word. Raising the temperature for that one request is
+ * what makes "Regenerate" produce a second opinion.
+ */
+export const REGENERATE_MIN_TEMPERATURE = 0.7;
+
+/** Sampling for a regenerated answer: the profile's own, but warm enough to differ. */
+export function regenerateSampling(sampling = {}) {
+  return {
+    ...sampling,
+    temperature: Math.max(sampling.temperature ?? 0, REGENERATE_MIN_TEMPERATURE),
+  };
+}
+
 export function resolveProfile(id, overrides = {}) {
   const profile = PROMPT_PROFILES[id] || PROMPT_PROFILES[env.ai.defaultProfile] || PROMPT_PROFILES.balanced;
 

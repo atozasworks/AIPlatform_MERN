@@ -4,6 +4,8 @@ import { Router } from 'express';
 // before atozas-auth-kit-express resolves `mongoose.model('User')` (it reuses an
 // already-registered model, keeping a single shared `users` collection).
 import { requireAuth } from '../../middleware/auth.js';
+import { validate } from '../../middleware/validate.js';
+import { updateMeSchema } from '../../validators/auth.validator.js';
 import { authLimiter } from '../../middleware/rateLimit.js';
 import { bridgeKitSession } from '../../middleware/authBridge.js';
 import { env } from '../../config/env.js';
@@ -30,6 +32,7 @@ const router = Router();
  * `/me`, `/refresh`, and `/logout` handlers.
  */
 router.get('/me', requireAuth, authController.me);
+router.patch('/me', requireAuth, validate(updateMeSchema), authController.updateMe);
 router.post('/refresh', authController.refresh);
 router.post('/logout', authController.logout);
 router.post('/logout-all', requireAuth, authController.logoutAll);

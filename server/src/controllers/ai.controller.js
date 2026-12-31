@@ -5,7 +5,12 @@ import { sendSuccess } from '../utils/ApiResponse.js';
 import { AppError } from '../utils/AppError.js';
 import { aiGateway } from '../services/ai/AIGateway.js';
 import { listProfiles, resolveProfile, isValidProfile } from '../services/ai/prompts.js';
-import { getOwnedConversation, getMessages, buildActivePath } from '../services/conversation.service.js';
+import {
+  getOwnedConversation,
+  getMessages,
+  buildActivePath,
+  getRegenerateTarget,
+} from '../services/conversation.service.js';
 import { Conversation } from '../models/Conversation.js';
 import { Message } from '../models/Message.js';
 import { createSseChannel } from '../middleware/sse.js';
@@ -21,6 +26,7 @@ import { acquireSlot, releaseSlot, getUserUsage } from '../services/queue/userLi
 import { getBreakerState } from '../services/queue/circuitBreaker.js';
 import { isInferenceAvailable } from '../services/health/probes.js';
 import { increment, METRIC } from '../services/health/metrics.js';
+import { planUser, usePlanFeature } from '../billing/plans.js';
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 
@@ -92,7 +98,9 @@ export const streamChat = asyncHandler(async (req, res) => {
     model: requestedModel,
     clientMessageId,
     parentMessageId: requestedParentId,
+    regenerateOf,
     resumeFromSeq,
+    attachments = [],
   } = req.body;
 
   const conversation = await getOwnedConversation(userId, req.params.id);
@@ -130,9 +138,30 @@ export const streamChat = asyncHandler(async (req, res) => {
     model: requestedModel || conversation.model,
   });
 
+  // ── Regenerate: answer an existing user message again ──
+  // The new reply is stored as a sibling of the earlier ones under the same
+  // user message. No second user message is created and no earlier answer is
+  // overwritten, so the client can switch between the versions.
+  const regenerating = Boolean(regenerateOf);
+  let userMessage = regenerating
+    ? await getRegenerateTarget(userId, conversation._id, regenerateOf)
+    : null;
+
+  // The stored prompt is the source of truth when regenerating; whatever
+  // `content` the client sent alongside is ignored.
+  const promptText = regenerating ? userMessage.content : content;
+
+  // A regenerated reply is identified by the client id carried on the
+  // assistant row, because its user message already has finished replies.
+  // Without a client id a regenerate cannot be recognised as a retry at all.
+  const retryMatch = regenerating ? { 'clientMeta.clientMessageId': clientMessageId } : {};
+  const canMatchRetry = !regenerating || Boolean(clientMessageId);
+
   // ── Resolve the parent in the message tree ──
   let parentMessageId = requestedParentId;
-  if (parentMessageId === undefined) {
+  if (regenerating) {
+    parentMessageId = userMessage.parentMessage ? String(userMessage.parentMessage) : null;
+  } else if (parentMessageId === undefined) {
     const existing = await getMessages(userId, conversation._id);
     const path = buildActivePath(existing);
     const last = path[path.length - 1];
@@ -140,8 +169,7 @@ export const streamChat = asyncHandler(async (req, res) => {
   }
 
   // ── Idempotency: a retried POST must not create a second user message ──
-  let userMessage = null;
-  if (clientMessageId) {
+  if (!regenerating && clientMessageId) {
     userMessage = await Message.findOne({
       conversation: conversation._id,
       user: userId,
@@ -154,13 +182,14 @@ export const streamChat = asyncHandler(async (req, res) => {
   // generating again. Without this, a retry re-attaches to a job whose replay
   // buffer is gone and the client waits out the full idle timeout. Replaying
   // also costs the user no quota, which is the correct semantics for a retry.
-  if (userMessage) {
+  if (userMessage && canMatchRetry) {
     const finished = await Message.findOne({
       conversation: conversation._id,
       user: userId,
       role: 'assistant',
       parentMessage: userMessage._id,
       status: { $in: ['complete', 'stopped', 'error'] },
+      ...retryMatch,
     });
 
     if (finished) {
@@ -186,7 +215,7 @@ export const streamChat = asyncHandler(async (req, res) => {
       userId: String(userId),
       jobId,
       conversationId: String(conversation._id),
-      content,
+      content: promptText,
     });
   } catch (err) {
     if (err.statusCode === 429) await increment(METRIC.REQUESTS_RATE_LIMITED);
@@ -203,6 +232,18 @@ export const streamChat = asyncHandler(async (req, res) => {
     });
   }
 
+  // ── ATOZAS plan: one message of today's "ai_messages" allowance ──
+  // Counted only here, after the replay and duplicate paths, so a retried
+  // request never costs a second message. Nothing is refused while billing is
+  // not configured or atozasindia.in cannot be reached.
+  const plan = slot.duplicate
+    ? { allowed: true, refund() {} }
+    : await usePlanFeature(planUser(req), 'ai_messages');
+  if (!plan.allowed) {
+    await releaseSlot({ userId: String(userId), jobId, fingerprint: slot.fingerprint });
+    return res.status(402).json(plan.body);
+  }
+
   let assistantMessage = null;
 
   try {
@@ -212,6 +253,7 @@ export const streamChat = asyncHandler(async (req, res) => {
         user: userId,
         role: 'user',
         content,
+        attachments,
         status: 'complete',
         parentMessage: parentMessageId || null,
         ...(clientMessageId ? { clientMeta: { clientMessageId } } : {}),
@@ -219,13 +261,18 @@ export const streamChat = asyncHandler(async (req, res) => {
     }
 
     // Reuse the assistant row on a retry so the transcript keeps one reply.
-    assistantMessage = await Message.findOne({
-      conversation: conversation._id,
-      user: userId,
-      role: 'assistant',
-      parentMessage: userMessage._id,
-      status: { $in: ['pending', 'streaming'] },
-    });
+    // When regenerating, only a row from this same request counts: any other
+    // unfinished reply under the user message belongs to a different attempt.
+    assistantMessage = canMatchRetry
+      ? await Message.findOne({
+          conversation: conversation._id,
+          user: userId,
+          role: 'assistant',
+          parentMessage: userMessage._id,
+          status: { $in: ['pending', 'streaming'] },
+          ...retryMatch,
+        })
+      : null;
 
     if (!assistantMessage) {
       assistantMessage = await Message.create({
@@ -237,6 +284,7 @@ export const streamChat = asyncHandler(async (req, res) => {
         model,
         status: 'pending',
         parentMessage: userMessage._id,
+        ...(regenerating && clientMessageId ? { clientMeta: { clientMessageId } } : {}),
       });
     }
 
@@ -254,6 +302,8 @@ export const streamChat = asyncHandler(async (req, res) => {
       userMessageId: String(userMessage._id),
       assistantMessageId: String(assistantMessage._id),
       profile: profileId,
+      // Tells the worker to sample warmer so the new answer differs.
+      regenerate: regenerating,
       providerId: provider.id,
       model,
       maxTokens: profile.maxTokens,
@@ -284,7 +334,7 @@ export const streamChat = asyncHandler(async (req, res) => {
 
     // Title the conversation from the first prompt while the model works.
     if (conversation.title === 'New chat') {
-      const title = deriveTitle(content);
+      const title = deriveTitle(promptText);
       await Conversation.updateOne({ _id: conversation._id }, { title });
       channel.send('title', { title });
     }
@@ -293,6 +343,7 @@ export const streamChat = asyncHandler(async (req, res) => {
   } catch (err) {
     // The job never made it onto the queue, so nothing will release the slot.
     await releaseSlot({ userId: String(userId), jobId, fingerprint: slot.fingerprint });
+    plan.refund();
     if (assistantMessage && assistantMessage.status === 'pending') {
       await Message.deleteOne({ _id: assistantMessage._id }).catch(() => {});
     }

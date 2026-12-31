@@ -3,7 +3,8 @@ import mongoose from 'mongoose';
 const { Schema, model } = mongoose;
 
 /**
- * One record per completed generation, for capacity planning and abuse review.
+ * One record per finished generation (answered, stopped, failed or timed out),
+ * for capacity planning and abuse review.
  *
  * Deliberately stores no prompt or response text — only timings, token counts
  * and identifiers. Documents expire automatically so operational telemetry does
@@ -11,7 +12,13 @@ const { Schema, model } = mongoose;
  */
 const usageEventSchema = new Schema(
   {
-    user: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    /** Null for a guest: a visitor who is not signed in is only counted. */
+    user: { type: Schema.Types.ObjectId, ref: 'User', default: null, index: true },
+    /**
+     * Records without a `source` are from before guests, failures and stops were
+     * recorded: there, only the completed answers of signed-in users were kept.
+     */
+    source: { type: String, enum: ['account', 'guest'] },
     conversation: { type: Schema.Types.ObjectId, ref: 'Conversation', default: null },
     jobId: { type: String, required: true, index: true },
 

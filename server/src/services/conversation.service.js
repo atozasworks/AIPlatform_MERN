@@ -7,6 +7,29 @@ import { AppError } from '../utils/AppError.js';
 import { aiGateway } from './ai/AIGateway.js';
 import { isValidProfile } from './ai/prompts.js';
 import { env } from '../config/env.js';
+import { buildActivePath, selectSharedPath } from './messageTree.js';
+import { getOwnedFolder } from './folder.service.js';
+import { escapeRegExp, makeSnippet, visibleMessageText } from './conversationSearch.js';
+
+// Re-exported: the stream controller imports the path builder from here.
+export { buildActivePath };
+
+/**
+ * Temporary chats are kept only while they are in use: they are left out of
+ * the chat list and of search, cannot be pinned, archived, filed, shared or
+ * marked private, and are erased for good (not soft-deleted) when the user
+ * leaves them. One that was left behind, say by a closed browser, is erased
+ * once it has been idle this long.
+ */
+export const TEMPORARY_CHAT_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Matches the chats that are kept: all but the temporary ones. */
+const KEPT = { temporary: { $ne: true } };
+
+function refuseForTemporary(conversation, action) {
+  if (!conversation.temporary) return;
+  throw new AppError(400, `A temporary chat cannot be ${action}.`, { code: 'TEMPORARY_CHAT' });
+}
 
 // Unambiguous alphabet (no 0/O/1/I) for a human-copyable, unique private code.
 const generatePrivateCode = customAlphabet('ABCDEFGHJKLMNPQRSTUVWXYZ23456789', 12);
@@ -20,54 +43,6 @@ export function withId(doc) {
   if (out.user) out.user = String(out.user);
   if (out.conversation) out.conversation = String(out.conversation);
   return out;
-}
-
-function parentKey(parentMessage) {
-  return parentMessage ? String(parentMessage) : 'root';
-}
-
-/** Walk the latest (or choice-selected) branch from root → leaf. */
-export function buildActivePath(messages, branchChoices = {}) {
-  const path = [];
-  let parentId = null;
-
-  while (true) {
-    const key = parentKey(parentId);
-    const siblings = messages
-      .filter(
-        (m) =>
-          m.role === 'user' &&
-          parentKey(m.parentMessage) === key &&
-          m.status !== 'error',
-      )
-      .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
-
-    if (!siblings.length) break;
-
-    const preferred = branchChoices[key];
-    const user =
-      (preferred && siblings.find((s) => String(s.id || s._id) === String(preferred))) ||
-      siblings[siblings.length - 1];
-
-    path.push(user);
-
-    const userId = String(user.id || user._id);
-    const assistants = messages
-      .filter(
-        (m) =>
-          m.role === 'assistant' &&
-          String(m.parentMessage) === userId &&
-          m.status !== 'error',
-      )
-      .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
-
-    if (!assistants.length) break;
-    const assistant = assistants[assistants.length - 1];
-    path.push(assistant);
-    parentId = String(assistant.id || assistant._id);
-  }
-
-  return path;
 }
 
 /**
@@ -161,16 +136,26 @@ export async function getOwnedConversation(userId, conversationId) {
   return convo;
 }
 
-export async function listConversations(userId, { search, archived, cursor, limit = 25 } = {}) {
-  const query = { user: userId, deletedAt: null };
+export async function listConversations(
+  userId,
+  { search, archived, folder, cursor, limit = 25 } = {},
+) {
+  const query = { user: userId, deletedAt: null, ...KEPT };
   if (archived === 'true') query.archived = true;
   else if (archived === 'false') query.archived = { $ne: true };
+  // 'none' = not in any folder (null also matches chats saved before folders
+  // existed, which have no such field); an id = the chats filed in that folder.
+  const inFolder = Boolean(folder) && folder !== 'none';
+  if (folder === 'none') query.folder = null;
+  else if (inFolder) query.folder = String(folder);
   if (search) query.$text = { $search: search };
   // Cursor = lastMessageAt ISO string of the last item from the previous page.
   if (cursor) query.lastMessageAt = { $lt: new Date(cursor) };
 
   const items = await Conversation.find(query)
-    .sort({ pinned: -1, lastMessageAt: -1 })
+    // Inside a folder the order is by date alone, so the date cursor pages it
+    // without skipping or repeating a chat.
+    .sort(inFolder ? { lastMessageAt: -1 } : { pinned: -1, lastMessageAt: -1 })
     .limit(limit + 1)
     .lean();
 
@@ -191,14 +176,123 @@ export async function getMessages(userId, conversationId) {
 
 export async function updateConversation(userId, conversationId, patch) {
   const convo = await getOwnedConversation(userId, conversationId);
+  if (['pinned', 'archived', 'folder', 'tags'].some((key) => key in patch)) {
+    refuseForTemporary(convo, 'pinned, archived, tagged or put in a folder');
+  }
+  // A chat can only be filed in a folder of the same user.
+  if (patch.folder) await getOwnedFolder(userId, patch.folder);
   Object.assign(convo, patch);
   if (patch.archived === true) convo.pinned = false;
   await convo.save();
   return convo;
 }
 
+/** How many matching messages are looked at for one search (newest first). */
+const SEARCH_MESSAGE_SCAN = 300;
+
+function toSearchResult(convo, match) {
+  return {
+    id: String(convo._id),
+    title: convo.title,
+    folder: convo.folder || null,
+    archived: Boolean(convo.archived),
+    pinned: Boolean(convo.pinned),
+    lastMessageAt: convo.lastMessageAt,
+    match,
+  };
+}
+
+/**
+ * Finds the user's chats whose title or messages contain `q` (plain text,
+ * case-insensitive, any language).
+ *
+ * Looked at: the titles of all the user's chats, archived ones included, and
+ * the text a person sees in the chat. Left out: temporary chats, deleted chats
+ * and messages,
+ * private messages, answers that failed or never finished, and the hidden
+ * text of attached files.
+ *
+ * One result per chat. Chats matched by title come first, then by date.
+ */
+export async function searchConversations(userId, { q, limit = 20 } = {}) {
+  const query = String(q || '').trim();
+  if (query.length < 2) return [];
+  const pattern = new RegExp(escapeRegExp(query), 'i');
+  const FIELDS = 'title folder archived pinned lastMessageAt';
+  const owned = { user: userId, deletedAt: null };
+
+  const [titleHits, messageHits] = await Promise.all([
+    Conversation.find({ ...owned, ...KEPT, title: pattern })
+      .sort({ lastMessageAt: -1 })
+      .limit(limit)
+      .select(FIELDS)
+      .lean(),
+    Message.find({
+      ...owned,
+      isPrivate: { $ne: true },
+      role: { $in: ['user', 'assistant'] },
+      status: { $in: ['complete', 'stopped'] },
+      content: pattern,
+    })
+      .sort({ createdAt: -1 })
+      .limit(SEARCH_MESSAGE_SCAN)
+      .select('conversation role content')
+      .maxTimeMS(4000)
+      .lean(),
+  ]);
+
+  // Newest matching message per chat, judged on the text a person can see.
+  const messageMatch = new Map();
+  for (const m of messageHits) {
+    const key = String(m.conversation);
+    if (messageMatch.has(key)) continue;
+    const snippet = makeSnippet(visibleMessageText(m.role, m.content), query);
+    if (!snippet) continue;
+    messageMatch.set(key, { in: 'message', messageId: String(m._id), role: m.role, snippet });
+  }
+
+  const results = new Map();
+  for (const convo of titleHits) {
+    const inMessage = messageMatch.get(String(convo._id));
+    results.set(
+      String(convo._id),
+      toSearchResult(convo, {
+        in: 'title',
+        messageId: inMessage?.messageId || null,
+        role: inMessage?.role || null,
+        snippet: inMessage?.snippet || null,
+      }),
+    );
+  }
+
+  const messageOnly = [...messageMatch.keys()].filter((id) => !results.has(id));
+  if (messageOnly.length) {
+    const convos = await Conversation.find({ ...owned, ...KEPT, _id: { $in: messageOnly } })
+      .select(FIELDS)
+      .lean();
+    for (const convo of convos) {
+      results.set(String(convo._id), toSearchResult(convo, messageMatch.get(String(convo._id))));
+    }
+  }
+
+  return [...results.values()]
+    .sort((a, b) => {
+      if ((a.match.in === 'title') !== (b.match.in === 'title')) return a.match.in === 'title' ? -1 : 1;
+      return new Date(b.lastMessageAt || 0) - new Date(a.lastMessageAt || 0);
+    })
+    .slice(0, limit);
+}
+
+/**
+ * Deletes a chat. A saved chat is soft-deleted, as before. A temporary chat was
+ * never meant to be kept, so it and its messages are erased for good.
+ */
 export async function softDeleteConversation(userId, conversationId) {
   const convo = await getOwnedConversation(userId, conversationId);
+  if (convo.temporary) {
+    await eraseConversations([convo._id]);
+    return convo;
+  }
   convo.deletedAt = new Date();
   await convo.save();
   await Message.updateMany(
@@ -208,9 +302,42 @@ export async function softDeleteConversation(userId, conversationId) {
   return convo;
 }
 
+/** Removes chats and all their messages from the database. Not undoable. */
+async function eraseConversations(ids) {
+  if (!ids.length) return 0;
+  await Message.deleteMany({ conversation: { $in: ids } });
+  const { deletedCount } = await Conversation.deleteMany({ _id: { $in: ids }, temporary: true });
+  return deletedCount || 0;
+}
+
+/**
+ * Erases temporary chats that were left behind (a closed browser, a lost
+ * connection) and have been idle for `olderThanMs`. With `userId`, only that
+ * user's. Chats that are not temporary are never touched.
+ *
+ * @returns {Promise<number>} how many chats were erased
+ */
+export async function purgeStaleTemporaryChats({
+  userId = null,
+  olderThanMs = TEMPORARY_CHAT_TTL_MS,
+  now = Date.now(),
+  limit = 500,
+} = {}) {
+  const stale = await Conversation.find({
+    temporary: true,
+    lastMessageAt: { $lt: new Date(now - olderThanMs) },
+    ...(userId ? { user: userId } : {}),
+  })
+    .select('_id')
+    .limit(limit)
+    .lean();
+  return eraseConversations(stale.map((c) => c._id));
+}
+
 /** Creates (or returns) a read-only share token for an owned conversation. */
 export async function enableConversationShare(userId, conversationId) {
   const convo = await getOwnedConversation(userId, conversationId);
+  refuseForTemporary(convo, 'shared');
   if (!convo.shareToken) {
     convo.shareToken = crypto.randomBytes(24).toString('hex');
     await convo.save();
@@ -239,23 +366,27 @@ export async function getSharedConversation(token) {
   }).lean();
   if (!convo) throw AppError.notFound('Shared chat not found');
 
-  const msgs = await Message.find({
+  // Private and unfinished messages are loaded too: they are needed to follow
+  // the tree, and selectSharedPath leaves them out of what is returned.
+  const all = await Message.find({
     conversation: convo._id,
     deletedAt: null,
-    isPrivate: { $ne: true },
     role: { $in: ['user', 'assistant'] },
-    status: { $nin: ['pending', 'streaming', 'error'] },
   })
     .sort({ createdAt: 1 })
-    .select('role content status createdAt')
+    .select('role content attachments status createdAt parentMessage isPrivate')
     .lean();
+
+  // One straight conversation: the newest version at each edit or regenerate.
+  const msgs = selectSharedPath(all.map(withId));
 
   const messages = msgs
     .filter((m) => m.role === 'user' || (m.content && String(m.content).trim()))
     .map((m) => ({
-      id: String(m._id),
+      id: String(m.id),
       role: m.role,
       content: m.content || '',
+      attachments: Array.isArray(m.attachments) ? m.attachments : [],
       status: m.status || 'complete',
       createdAt: m.createdAt,
     }));
@@ -293,6 +424,50 @@ export async function prepareMessageEdit(userId, conversationId, messageId) {
   };
 }
 
+/**
+ * Returns the user message whose answer is to be regenerated.
+ *
+ * Regenerating adds another assistant reply under the same user message, so
+ * the target must be a user message the caller owns in this conversation.
+ */
+export async function getRegenerateTarget(userId, conversationId, userMessageId) {
+  const target = await Message.findOne({
+    _id: userMessageId,
+    conversation: conversationId,
+    user: userId,
+    deletedAt: null,
+  });
+  if (!target) throw AppError.notFound('Message not found');
+  if (target.role !== 'user') {
+    throw AppError.badRequest('Only the answer to a user message can be regenerated');
+  }
+  return target;
+}
+
+/**
+ * Records the owner's rating of an assistant reply: 'like', 'dislike', or null
+ * to clear it. Only answers are rated; a rating on the user's own prompt would
+ * mean nothing.
+ */
+export async function setMessageFeedback(userId, conversationId, messageId, feedback) {
+  await getOwnedConversation(userId, conversationId);
+
+  const message = await Message.findOne({
+    _id: messageId,
+    conversation: conversationId,
+    user: userId,
+    deletedAt: null,
+  });
+  if (!message) throw AppError.notFound('Message not found');
+  if (message.role !== 'assistant') {
+    throw AppError.badRequest('Only assistant replies can be rated');
+  }
+
+  message.feedback = feedback;
+  await message.save();
+  return message;
+}
+
 /** Reserves a private code that no other message currently holds. */
 async function reserveUniquePrivateCode(attempts = 5) {
   for (let i = 0; i < attempts; i += 1) {
@@ -313,7 +488,8 @@ async function reserveUniquePrivateCode(attempts = 5) {
  * gate — the message remains readable to its owner.
  */
 export async function setMessagePrivate(userId, conversationId, messageId) {
-  await getOwnedConversation(userId, conversationId);
+  // The private code is emailed as a lasting receipt; a temporary chat is not kept.
+  refuseForTemporary(await getOwnedConversation(userId, conversationId), 'marked private');
 
   const message = await Message.findOne({
     _id: messageId,

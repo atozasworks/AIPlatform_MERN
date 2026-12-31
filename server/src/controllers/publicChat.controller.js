@@ -19,6 +19,7 @@ import { acquireSlot, releaseSlot } from '../services/queue/userLimits.js';
 import { getBreakerState } from '../services/queue/circuitBreaker.js';
 import { isInferenceAvailable } from '../services/health/probes.js';
 import { increment, METRIC } from '../services/health/metrics.js';
+import { guestPlanUser, usePlanFeature } from '../billing/plans.js';
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import {
@@ -79,7 +80,11 @@ export const listModels = asyncHandler(async (_req, res) =>
 /** GET /public/profiles */
 export const listPromptProfiles = asyncHandler(async (_req, res) =>
   sendSuccess(res, {
-    profiles: listProfiles().map((p) => ({ ...p, usesRetrieval: false })),
+    // Guests have no documents, so a mode that answers only from documents is
+    // not offered: resolveGuestProfile would quietly swap it for the default.
+    profiles: listProfiles()
+      .filter((p) => !resolveProfile(p.id).requireRetrieval)
+      .map((p) => ({ ...p, usesRetrieval: false })),
     default: env.ai.defaultProfile,
   }),
 );
@@ -236,6 +241,16 @@ export const streamPublic = asyncHandler(async (req, res) => {
     });
   }
 
+  // ATOZAS plan: a guest is on Free; one message of today's "ai_messages"
+  // allowance, counted after the replay and duplicate paths (see streamChat).
+  const plan = slot.duplicate
+    ? { allowed: true, refund() {} }
+    : await usePlanFeature(guestPlanUser(req), 'ai_messages');
+  if (!plan.allowed) {
+    await releaseSlot({ userId: slotOwner, jobId, fingerprint: slot.fingerprint });
+    return res.status(402).json(plan.body);
+  }
+
   let assistantMessage = null;
 
   try {
@@ -247,6 +262,13 @@ export const streamPublic = asyncHandler(async (req, res) => {
         status: 'complete',
         ...(clientMessageId ? { clientMeta: { clientMessageId } } : {}),
       });
+    }
+
+    // Remember the answer mode with the session, so reopening the chat shows
+    // the mode it was last answered in (signed-in conversations do the same).
+    if (room.profile !== profile.id) {
+      room.profile = profile.id;
+      await room.save();
     }
 
     const sessionTitle = await maybeTitleGuestSession(room, content);
@@ -310,6 +332,7 @@ export const streamPublic = asyncHandler(async (req, res) => {
     await pumpJobToChannel(channel, { jobId, resumeFromSeq: Number(resumeFromSeq) || 0 });
   } catch (err) {
     await releaseSlot({ userId: slotOwner, jobId, fingerprint: slot.fingerprint });
+    plan.refund();
     if (assistantMessage && assistantMessage.status === 'pending') {
       await PublicMessage.deleteOne({ _id: assistantMessage._id }).catch(() => {});
     }
@@ -366,6 +389,15 @@ export const streamEphemeral = asyncHandler(async (req, res) => {
     });
   }
 
+  // ATOZAS plan: the same daily "ai_messages" allowance as the guest sessions.
+  const plan = slot.duplicate
+    ? { allowed: true, refund() {} }
+    : await usePlanFeature(guestPlanUser(req), 'ai_messages');
+  if (!plan.allowed) {
+    await releaseSlot({ userId: slotOwner, jobId, fingerprint: slot.fingerprint });
+    return res.status(402).json(plan.body);
+  }
+
   try {
     const { position } = await enqueueGeneration({
       jobId,
@@ -405,6 +437,7 @@ export const streamEphemeral = asyncHandler(async (req, res) => {
     await pumpJobToChannel(channel, { jobId, resumeFromSeq: Number(resumeFromSeq) || 0 });
   } catch (err) {
     await releaseSlot({ userId: slotOwner, jobId, fingerprint: slot.fingerprint });
+    plan.refund();
     throw err;
   }
 });

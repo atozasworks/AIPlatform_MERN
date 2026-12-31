@@ -5,14 +5,26 @@ import LoginPage from './pages/LoginPage.jsx';
 import ChatPage from './pages/ChatPage.jsx';
 import PublicChatPage from './pages/PublicChatPage.jsx';
 import SharedChatPage from './pages/SharedChatPage.jsx';
+import PlansPage from './pages/PlansPage.jsx';
+import SettingsPage from './pages/SettingsPage.jsx';
 import Spinner from './components/ui/Spinner.jsx';
 import { clearSsoAttempt, clearManualLogin } from './lib/sso.js';
 import { PwaInstallProvider } from './context/PwaInstallContext.jsx';
+import { watchUpgrades } from './atozas/atozasPlansReact.js';
+import { ATOZAS_APP, PLANS_URL, PLAN_ACCENT } from './lib/plan.js';
 
 function PublicOnlyRoute({ children }) {
   const status = useAuth((s) => s.status);
   if (status === 'loading') return <FullScreenLoader />;
   if (status === 'authenticated') return <Navigate to="/" replace />;
+  return children;
+}
+
+/** Pages that only exist for a signed-in user (their own data). */
+function PrivateRoute({ children }) {
+  const status = useAuth((s) => s.status);
+  if (status === 'loading') return <FullScreenLoader />;
+  if (status !== 'authenticated') return <Navigate to="/login" replace />;
   return children;
 }
 
@@ -52,6 +64,12 @@ export default function App() {
     bootstrap();
   }, [bootstrap]);
 
+  // ATOZAS plans: when the server refuses something the plan does not allow
+  // (HTTP 402, code ATOZAS_PLAN), show the upgrade dialog that leads to /plans.
+  useEffect(() => {
+    watchUpgrades({ app: ATOZAS_APP, plansUrl: PLANS_URL, accent: PLAN_ACCENT });
+  }, []);
+
   return (
     <PwaInstallProvider>
       <Routes>
@@ -75,6 +93,16 @@ export default function App() {
           }
         />
         <Route path="/share/:token" element={<SharedChatPage />} />
+        {/* ATOZAS price list of this app; open to visitors and signed-in users. */}
+        <Route path="/plans" element={<PlansPage />} />
+        <Route
+          path="/settings"
+          element={
+            <PrivateRoute>
+              <SettingsPage />
+            </PrivateRoute>
+          }
+        />
         <Route path="/" element={<HomeRoute />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

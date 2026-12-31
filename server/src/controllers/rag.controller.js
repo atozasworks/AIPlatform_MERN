@@ -20,7 +20,7 @@ export const list = asyncHandler(async (req, res) =>
 
 /** POST /rag/documents — index new content. */
 export const create = asyncHandler(async (req, res) => {
-  const { document, chunks, reused } = await ingestDocument({
+  const { document, chunks, reused, embedded } = await ingestDocument({
     user: req.user,
     title: req.body.title,
     content: req.body.content,
@@ -39,6 +39,7 @@ export const create = asyncHandler(async (req, res) => {
         visibility: document.visibility,
         status: document.status,
         chunkCount: chunks,
+        embedded,
       },
       reused,
     },
@@ -62,7 +63,9 @@ export const upload = asyncHandler(async (req, res) => {
     mimeType: req.file.mimetype,
   });
 
-  const { document, chunks, reused } = await ingestDocument({
+  // Never fails just because the embedding server is down: the file is then
+  // stored for keyword search (`embedded: false`) and embedded later.
+  const { document, chunks, reused, embedded } = await ingestDocument({
     user: req.user,
     title,
     content: text,
@@ -79,6 +82,7 @@ export const upload = asyncHandler(async (req, res) => {
         visibility: document.visibility,
         status: document.status,
         chunkCount: chunks,
+        embedded,
       },
       reused,
       kind,
