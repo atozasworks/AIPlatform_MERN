@@ -64,13 +64,12 @@ const userSchema = new Schema(
  * with only `{ email, provider }`, so derive a friendly name from the local-part
  * when one is absent (mirrors the legacy auth service behaviour).
  */
-userSchema.pre('validate', function deriveName(next) {
+userSchema.pre('validate', function deriveName() {
   if (!this.name) {
     const local = String(this.email || 'user').split('@')[0] || 'user';
     const cleaned = local.replace(/[._-]+/g, ' ').trim();
     this.name = `${cleaned.charAt(0).toUpperCase()}${cleaned.slice(1)}` || 'User';
   }
-  next();
 });
 
 userSchema.methods.setPassword = async function setPassword(plain) {

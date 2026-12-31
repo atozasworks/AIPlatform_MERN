@@ -635,7 +635,7 @@ jobs:
               export NVM_DIR="${HOME}/.nvm"
               # shellcheck disable=SC1091
               . "${NVM_DIR}/nvm.sh" || true
-              nvm use 20 >/dev/null 2>&1 || nvm use 18 >/dev/null 2>&1 || nvm use --lts >/dev/null 2>&1 || true
+              nvm use 22 >/dev/null 2>&1 || nvm use 20 >/dev/null 2>&1 || nvm use --lts >/dev/null 2>&1 || true
             fi
             node20_bin="$(ls -d "${HOME}/.nvm/versions/node"/v20.*/bin 2>/dev/null | sort -V | tail -n 1 || true)"
             if [ -n "${node20_bin}" ] && [ -x "${node20_bin}/node" ]; then
