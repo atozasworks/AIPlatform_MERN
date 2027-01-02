@@ -88,6 +88,7 @@ on:
           - "false"
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -109,10 +110,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # A cancelled or failed deploy leaves its changes behind. So compare with the last deploy of this
+      # branch that went well. When there is none, the previous push is used, as before.
+      - name: Find the last good deploy
+        id: last_good
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file=${GITHUB_WORKFLOW_REF%%@*}; file=${file##*/}
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$file/runs?branch=$GITHUB_REF_NAME&event=push&status=success&per_page=5" --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID)][0].head_sha // \"\"") || sha=""
+          if [ -n "$sha" ]; then gh api "repos/$GITHUB_REPOSITORY/commits/$sha" --silent 2>/dev/null || sha=""; fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Changes since: ${sha:-the previous push}"
+
       - name: Paths filter
         id: filter
         uses: dorny/paths-filter@v3
         with:
+          base: ${{ steps.last_good.outputs.sha || github.event_name == 'push' && github.ref_name || '' }}
           filters: |
             frontend:
               - 'client/**'
